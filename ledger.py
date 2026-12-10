@@ -76,10 +76,16 @@ class Ledger:
 
     def confirm(self, digest, day, project, person, reference, seller, cents, pdf, word=None):
         with self.database() as db:
-            db.execute("""UPDATE invoices SET day=?, project=?, person=?, reference=?, seller=?,
+            cursor = db.execute("""UPDATE invoices SET day=?, project=?, person=?, reference=?, seller=?,
                        cents=?, pdf=?, confirmed=1, word=COALESCE(?, word) WHERE digest=?""",
                        (day, project, person, reference, seller, cents, str(pdf),
                         str(word) if word else None, digest))
+            if not cursor.rowcount:
+                raise sqlite3.IntegrityError("此发票已从台账移除，请重新导入。")
+
+    def remove(self, digests):
+        with self.database() as db:
+            return db.executemany("DELETE FROM invoices WHERE digest=?", ((item,) for item in digests)).rowcount
 
     def rows(self):
         with self.database() as db:

@@ -84,36 +84,53 @@ def export_workbook(path, rows):
 
 
 class LedgerWindow:
-    def __init__(self, root, ledger):
+    def __init__(self, root, ledger, on_remove=None):
         self.ledger = ledger
+        self.on_remove = on_remove
         self.visible = []
         self.window = tk.Toplevel(root)
         self.window.title("发票台账与金额汇总")
-        self.window.geometry("1030x530")
-        frame = ttk.Frame(self.window, padding=16)
+        self.window.geometry("1050x600")
+        self.window.minsize(900, 475)
+        frame = ttk.Frame(self.window, padding=(20, 16))
         frame.pack(fill="both", expand=True)
-        filters = ttk.Frame(frame)
-        filters.pack(fill="x")
+        title = ttk.Frame(frame)
+        title.pack(fill="x", pady=(0, 12))
+        ttk.Label(title, text="发票台账", style="Title.TLabel").pack(side="left")
+        ttk.Button(title, text="导出当前结果 Excel", command=self.export,
+                   style="Primary.TButton").pack(side="right")
+        metrics = ttk.Frame(frame)
+        metrics.pack(fill="x", pady=(0, 10))
+        self.metrics = {}
+        for col, name in enumerate(("含税合计", "已核对", "待核对", "发票张数")):
+            metrics.columnconfigure(col, weight=1, uniform="metrics")
+            card = ttk.Frame(metrics, style="Card.TFrame", padding=(12, 8))
+            card.grid(row=0, column=col, sticky="nsew", padx=(0, 7 if col < 3 else 0))
+            ttk.Label(card, text=name, style="CardMuted.TLabel").pack(anchor="w")
+            self.metrics[name] = tk.StringVar()
+            ttk.Label(card, textvariable=self.metrics[name], style="Amount.TLabel").pack(anchor="w")
+        filters = ttk.Frame(frame, style="Card.TFrame", padding=(10, 6))
+        filters.pack(fill="x", pady=(0, 8))
         self.start, self.end = (tk.StringVar() for _ in range(2))
         self.project = tk.StringVar(value="全部")
         self.state = tk.StringVar(value="全部")
-        ttk.Label(filters, text="开票日期（YYYY-MM-DD）").pack(side="left")
-        ttk.Entry(filters, textvariable=self.start, width=13).pack(side="left", padx=4)
-        ttk.Label(filters, text="至").pack(side="left")
-        ttk.Entry(filters, textvariable=self.end, width=13).pack(side="left", padx=(4, 12))
-        ttk.Label(filters, text="经费来源").pack(side="left")
-        self.projects = ttk.Combobox(filters, textvariable=self.project, state="readonly", width=18)
-        self.projects.pack(side="left", padx=(4, 12))
+        ttk.Label(filters, text="开票日期", style="Card.TLabel").pack(side="left")
+        ttk.Entry(filters, textvariable=self.start, width=12).pack(side="left", padx=5)
+        ttk.Label(filters, text="至", style="Card.TLabel").pack(side="left")
+        ttk.Entry(filters, textvariable=self.end, width=12).pack(side="left", padx=(5, 10))
+        ttk.Label(filters, text="经费来源", style="Card.TLabel").pack(side="left")
+        self.projects = ttk.Combobox(filters, textvariable=self.project, state="readonly", width=15)
+        self.projects.pack(side="left", padx=(5, 10))
+        ttk.Label(filters, text="状态", style="Card.TLabel").pack(side="left", padx=(0, 5))
         ttk.Combobox(filters, textvariable=self.state, state="readonly", width=9,
                      values=("全部", "待核对", "已核对", "已出单")).pack(side="left")
-        ttk.Button(filters, text="筛选 / 刷新", command=self.refresh).pack(side="left", padx=8)
-        self.summary = tk.StringVar()
-        ttk.Label(frame, textvariable=self.summary, font=("Microsoft YaHei UI", 12, "bold")).pack(
-            fill="x", pady=(14, 10))
-        table = ttk.Frame(frame)
+        ttk.Button(filters, text="筛选 / 刷新", command=self.refresh, style="Compact.TButton").pack(side="left", padx=8)
+        self.missing_note = ttk.Label(frame, style="Muted.TLabel")
+        table = ttk.Frame(frame, style="Card.TFrame")
+        self.table = table
         table.pack(fill="both", expand=True)
         headers = ("开票日期", "经费来源", "报销人", "编号", "发票号码", "供货单位", "含税金额", "状态")
-        self.tree = ttk.Treeview(table, columns=headers, show="headings", selectmode="browse")
+        self.tree = ttk.Treeview(table, columns=headers, show="headings", selectmode="extended")
         for name, width in zip(headers, (92, 150, 80, 65, 150, 165, 100, 74)):
             self.tree.heading(name, text=name)
             self.tree.column(name, width=width, anchor="e" if name == "含税金额" else "w")
@@ -121,13 +138,20 @@ class LedgerWindow:
         self.tree.configure(yscrollcommand=scrolling.set)
         scrolling.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Control-a>", self.select_all)
+        self.tree.bind("<Control-A>", self.select_all)
+        self.tree.tag_configure("alternate", background="#F1F7F8")
         actions = ttk.Frame(frame)
         actions.pack(fill="x", pady=(10, 0))
         for label, command in (("打开发票 PDF", lambda: self.open_file("pdf")),
-                               ("打开验收单", lambda: self.open_file("word")),
-                               ("导出当前结果 Excel", self.export)):
+                               ("打开验收单", lambda: self.open_file("word"))):
             ttk.Button(actions, text=label, command=command).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="移除所选记录", command=self.remove_selected).pack(side="right")
         self.refresh()
+
+    def select_all(self, _event=None):
+        self.tree.selection_set(self.tree.get_children())
+        return "break"
 
     def refresh(self):
         try:
@@ -150,13 +174,19 @@ class LedgerWindow:
                         and (self.state.get() == "全部" or status(row) == self.state.get())]
         self.tree.delete(*self.tree.get_children())
         for index, row in enumerate(self.visible):
-            self.tree.insert("", "end", iid=str(index), values=(
+            self.tree.insert("", "end", iid=str(index), tags=("alternate",) if index % 2 else (), values=(
                 row["day"], row["project"], row["person"], row["reference"], row["number"],
                 row["seller"], amount_text(row["cents"]), status(row)))
         confirmed, pending, missing = totals(self.visible)
-        extra = f"　缺少金额 {missing} 张" if missing else ""
-        self.summary.set(f"{len(self.visible)} 张　含税合计 ¥{amount_text(confirmed + pending)}"
-                         f"　已核对 ¥{amount_text(confirmed)}　待核对 ¥{amount_text(pending)}{extra}")
+        self.metrics["含税合计"].set(f"¥{amount_text(confirmed + pending)}")
+        self.metrics["已核对"].set(f"¥{amount_text(confirmed)}")
+        self.metrics["待核对"].set(f"¥{amount_text(pending)}")
+        self.metrics["发票张数"].set(str(len(self.visible)))
+        if missing:
+            self.missing_note.configure(text=f"缺少金额 {missing} 张")
+            self.missing_note.pack(anchor="w", before=self.table, pady=(0, 6))
+        else:
+            self.missing_note.pack_forget()
 
     def open_file(self, column):
         selections = self.tree.selection()
@@ -170,6 +200,28 @@ class LedgerWindow:
             os.startfile(path)
         except OSError as error:
             messagebox.showwarning("无法打开文件", str(error), parent=self.window)
+
+    def remove_selected(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showinfo("请选择发票", "请先选中要移除的台账记录。", parent=self.window)
+            return
+        digests = {self.visible[int(key)]["digest"] for key in selected}
+        if not messagebox.askyesno(
+            "确认移除台账记录",
+            f"从台账移除选中的 {len(digests)} 张发票，并重新计算汇总金额？归档的 PDF 和 Word 会保留。",
+            default="no", parent=self.window,
+        ):
+            return
+        try:
+            count = self.ledger.remove(digests)
+        except sqlite3.Error as error:
+            messagebox.showwarning("无法移除台账记录", str(error), parent=self.window)
+            return
+        if self.on_remove:
+            self.on_remove(digests)
+        self.refresh()
+        messagebox.showinfo("已移除", f"已移除 {count} 条台账记录。", parent=self.window)
 
     def export(self):
         target = filedialog.asksaveasfilename(parent=self.window, title="导出发票台账",
