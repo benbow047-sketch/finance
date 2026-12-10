@@ -3,8 +3,6 @@ from datetime import date
 from decimal import InvalidOperation
 from pathlib import Path
 import re
-import shutil
-import sys
 import tempfile
 from subprocess import TimeoutExpired
 from concurrent.futures import ThreadPoolExecutor
@@ -25,22 +23,21 @@ POOL = ThreadPoolExecutor(max_workers=1)
 ENGINE = None
 
 
-def recognize(path, poppler):
+def recognize(path):
     global ENGINE
     from rapidocr_onnxruntime import RapidOCR
     if ENGINE is None:
         ENGINE = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=2)
     with tempfile.TemporaryDirectory() as temp:
         image = Path(temp) / "page.png"
-        invoice_image(poppler, path, image)
+        invoice_image(path, image)
         raw, _ = ENGINE(str(image))
         return parse_invoice(raw)
 
 
 class App:
-    def __init__(self, root, poppler):
+    def __init__(self, root):
         self.root = root
-        self.poppler = poppler
         self.pending = []
         self.path = None
         self.original_path = None
@@ -220,7 +217,7 @@ class App:
         self.person.set(name_from_filename(self.path) or name_from_filename(self.original_path) or self.batch_name)
         self.filename.set(f"{self.path.name}　剩余 {len(self.pending)} 张")
         self.status.set("正在本机识别发票……")
-        pending = POOL.submit(recognize, self.path, self.poppler)
+        pending = POOL.submit(recognize, self.path)
         self.root.after(80, self.apply_result, pending)
 
     def apply_result(self, future):
@@ -364,14 +361,8 @@ class App:
 
 
 def main():
-    poppler = sys.argv[1] if len(sys.argv) > 1 else shutil.which("pdftoppm")
     window = tk.Tk()
-    if not poppler:
-        window.withdraw()
-        messagebox.showerror("启动失败", "找不到 Codex PDF 渲染组件 pdftoppm。")
-        window.destroy()
-        return
-    App(window, poppler)
+    App(window)
     window.mainloop()
 
 

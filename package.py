@@ -19,6 +19,8 @@ def main():
         parser.error("Use a full Windows CPython installation with Tcl/Tk.")
     if not (args.dependencies / "rapidocr_onnxruntime").is_dir():
         parser.error("Install requirements.txt into the dependency directory first.")
+    if not (args.dependencies / "pypdfium2_raw" / "pdfium.dll").is_file():
+        parser.error("The Windows x64 PDFium wheel is missing from the dependency directory.")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".tmp")
     try:

@@ -1,9 +1,8 @@
 ﻿from dataclasses import dataclass
+from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from pathlib import Path
 import re
-import subprocess
 import unicodedata
 
 ZERO = Decimal("0")
@@ -63,18 +62,20 @@ def text_boxes(results):
     return boxes
 
 
-def invoice_image(poppler, path, filename):
-    pdfinfo = Path(poppler).with_name("pdfinfo.exe")
-    if pdfinfo.exists():
-        info = subprocess.run([str(pdfinfo), str(path)], capture_output=True,
-                              creationflags=subprocess.CREATE_NO_WINDOW)
-        if re.search(rb"(?m)^Pages:\s+([2-9]|\d{2,})\b", info.stdout):
-            raise ValueError("此 PDF 含多页，请按发票拆为单页，或核对原件后补录。")
-    args = [poppler, "-f", "1", "-l", "1", "-scale-to", "2200", "-png",
-            "-singlefile", str(path), str(filename.with_suffix(""))]
-    run = subprocess.run(args, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    if run.returncode or not filename.exists():
-        raise ValueError("无法读取此 PDF，请检查文件是否损坏或加密。")
+def invoice_image(path, filename):
+    from pypdfium2 import PdfDocument, PdfiumError
+
+    try:
+        with closing(PdfDocument(path)) as document:
+            if len(document) != 1:
+                raise ValueError("此 PDF 含多页，请按发票拆为单页，或核对原件后补录。")
+            with closing(document[0]) as page:
+                scale = 2200 / max(page.get_size())
+                with closing(page.render(scale=scale)) as bitmap:
+                    with bitmap.to_pil() as image:
+                        image.save(filename)
+    except PdfiumError as error:
+        raise ValueError("无法读取此 PDF，请检查文件是否损坏或加密。") from error
 
 
 def parse_items(boxes, header, floor):

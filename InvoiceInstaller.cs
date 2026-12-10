@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("非固定资产验收单工具")]
 [assembly: AssemblyDescription("非固定资产验收单工具安装程序")]
-[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
 
 public static class InvoiceInstaller
 {
@@ -39,7 +39,7 @@ public static class InvoiceInstaller
     {
         root = Path.GetFullPath(root);
         Directory.CreateDirectory(root);
-        string installed = Path.Combine(root, "app-1.7");
+        string installed = Path.Combine(root, "app-1.8");
         string launcher = Path.Combine(installed, LaunchName);
         if (File.Exists(launcher) && File.Exists(Path.Combine(installed, "app.py")) &&
             File.Exists(Path.Combine(installed, "archive.py")))
@@ -66,13 +66,14 @@ public static class InvoiceInstaller
                 }
             }
             if (!File.Exists(Path.Combine(staging, "archive.py")) ||
-                !File.Exists(Path.Combine(staging, "runtime", "pythonw.exe")))
+                !File.Exists(Path.Combine(staging, "runtime", "pythonw.exe")) ||
+                !File.Exists(Path.Combine(staging, "ocr-deps", "pypdfium2_raw", "pdfium.dll")))
                 throw new IOException("安装包缺少必要文件。");
             using (Stream executable = assembly.GetManifestResourceStream(LaunchName))
             using (FileStream output = File.Create(Path.Combine(staging, LaunchName)))
                 executable.CopyTo(output);
             const string settings = "归档设置.json";
-            foreach (string version in new[] { "app-1.6", "app-1.5", "app-1.4", "app-1.3", "app-1.2", "app-1.1", "app-1.0" })
+            foreach (string version in new[] { "app-1.7", "app-1.6", "app-1.5", "app-1.4", "app-1.3", "app-1.2", "app-1.1", "app-1.0" })
             {
                 string previous = Path.Combine(root, version, settings);
                 if (!File.Exists(previous)) continue;
