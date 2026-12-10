@@ -3,6 +3,8 @@ __pycache__/
 /.venv/
 /dist/
 归档设置.json
+发票台账.sqlite3*
+*.xlsx
 *.pdf
 *.docx
 !/template.docx

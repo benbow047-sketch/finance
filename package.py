@@ -5,7 +5,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 app = Path(__file__).resolve().parent
-files = ("app.py", "archive.py", "invoice.py", "forms.py", "template.docx",
+files = ("app.py", "archive.py", "invoice.py", "forms.py", "ledger.py", "ledger_view.py", "template.docx",
          "check-word.ps1", "start.ps1", "使用说明.txt", "启动验收单工具.cmd")
 
 
@@ -21,6 +21,8 @@ def main():
         parser.error("Install requirements.txt into the dependency directory first.")
     if not (args.dependencies / "pypdfium2_raw" / "pdfium.dll").is_file():
         parser.error("The Windows x64 PDFium wheel is missing from the dependency directory.")
+    if not (args.dependencies / "xlsxwriter").is_dir():
+        parser.error("XlsxWriter is missing from the dependency directory.")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".tmp")
     try:

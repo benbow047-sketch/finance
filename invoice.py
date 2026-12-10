@@ -37,6 +37,8 @@ class Invoice:
     gross: str = ""
     items: tuple = ()
     suggestion: str = ""
+    number: str = ""
+    key: str | None = None
 
 
 @dataclass
@@ -160,6 +162,14 @@ def parse_invoice(results):
     boxes = text_boxes(results)
     out = Invoice()
     all_text = "\n".join(box.text for box in boxes)
+    number = re.search(r"发票号[码碼][:：]?(\d{20}|\d{8})(?!\d)", all_text)
+    if number:
+        out.number = number[1]
+        code = re.search(r"发票代码[:：]?(\d{10,12})(?!\d)", all_text)
+        if len(out.number) == 20:
+            out.key = out.number
+        elif code:
+            out.key = f"{code[1]}:{out.number}"
     match = re.search(r"(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})(?:日|(?=\D|$))",
                       "\n".join(box.text for box in boxes if "开票" in box.text))
     if match:

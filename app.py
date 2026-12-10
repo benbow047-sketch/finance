@@ -3,6 +3,7 @@ from datetime import date
 from decimal import InvalidOperation
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 from subprocess import TimeoutExpired
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,8 @@ from archive import (
 )
 from forms import CAPACITY, PROJECT_UNIT, STORAGE, acceptance_path, render_single_page, stored_invoice_id
 from invoice import Item, Invoice, ZERO, decimal, invoice_image, money, parse_invoice
+from ledger import Ledger, amount_cents, amount_text, status
+from ledger_view import LedgerWindow
 
 ROOT = Path(__file__).resolve().parent
 SETTINGS = ROOT / "归档设置.json"
@@ -41,6 +44,11 @@ class App:
         self.pending = []
         self.path = None
         self.original_path = None
+        self.current_digest = None
+        settings_dir = SETTINGS.parent
+        if settings_dir.parent.name == "非固定资产验收单工具" and settings_dir.name.startswith("app-"):
+            settings_dir = settings_dir.parent
+        self.ledger = Ledger(settings_dir / "发票台账.sqlite3")
         self.batch_name = ""
         self.batch_number = ""
         archive, acceptance = load_output_dirs(SETTINGS)
@@ -86,6 +94,7 @@ class App:
         self.skip = ttk.Button(bar, text="跳过本张", command=self.next, state="disabled")
         self.skip.pack(side="left")
         ttk.Checkbutton(bar, text="字段齐全时自动生成", variable=self.auto).pack(side="left", padx=12)
+        ttk.Button(bar, text="发票台账", command=lambda: LedgerWindow(root, self.ledger)).pack(side="right")
         ttk.Label(frame, textvariable=self.filename).grid(row=6, column=0, columnspan=3, sticky="w", pady=(2, 8))
         self.field(frame, 7, "报销人姓名", self.person)
         ttk.Label(frame, text="编号").grid(row=8, column=0, sticky="w")
@@ -116,6 +125,8 @@ class App:
         self.change_mode()
         self.save = ttk.Button(frame, text="核对并生成 Word", command=self.export, state="disabled")
         self.save.grid(row=15, column=0, sticky="w", pady=(6, 4))
+        self.confirm_button = ttk.Button(frame, text="只确认金额", command=self.confirm_amount, state="disabled")
+        self.confirm_button.grid(row=15, column=1, sticky="w", padx=(8, 0))
         ttk.Label(frame, textvariable=self.status, wraplength=650).grid(
             row=16, column=0, columnspan=3, sticky="w", pady=(5, 0))
 
@@ -200,11 +211,13 @@ class App:
         self.mode.set(CATEGORIES[0])
         self.change_mode()
         self.path, self.original_path = self.pending.pop(0) if self.pending else (None, None)
+        self.current_digest = None
         active = "normal" if self.path else "disabled"
         self.original.configure(state=active)
         self.select_archive.configure(state="disabled" if self.path else "normal")
         self.skip.configure(state="disabled")
         self.save.configure(state="disabled")
+        self.confirm_button.configure(state="disabled")
         self.rename_button.configure(state="disabled")
         named_number = number_from_filename(self.path) if self.path else ""
         self.invoice_number.set(named_number or self.batch_number)
@@ -233,6 +246,40 @@ class App:
         except Exception:
             data = Invoice()
             tip = "无法识别此发票。请查看原票后手动补录，或跳过本张。"
+        try:
+            digest = digest_file(self.path)
+            recorded, known = self.ledger.register(
+                digest, data, self.fund.get().strip(), self.person.get().strip(),
+                self.invoice_number.get().strip(), self.path,
+            )
+        except (OSError, sqlite3.Error) as error:
+            messagebox.showwarning("台账写入失败", str(error))
+            self.skip.configure(state="normal")
+            return
+        label = recorded["number"] or self.path.name
+        if recorded["digest"] != digest or (recorded["word"] and Path(recorded["word"]).is_file()):
+            messagebox.showinfo(
+                "重复发票",
+                f"{label} 已在台账中，状态：{status(recorded)}。本次不会重复计入金额。",
+            )
+            self.next()
+            if not self.path:
+                self.status.set("已跳过重复发票，汇总金额保持不变。")
+            return
+        if known and not messagebox.askyesno(
+            "发票已在台账", f"{label} 已记录为「{status(recorded)}」。是否继续处理这条记录？",
+            default="no",
+        ):
+            self.next()
+            if not self.path:
+                self.status.set("已跳过重复导入。")
+            return
+        self.current_digest = digest
+        if recorded["confirmed"]:
+            data.date, data.seller = recorded["day"], recorded["seller"]
+            data.gross = amount_text(recorded["cents"]).replace(",", "")
+            if recorded["project"] != self.fund.get().strip():
+                tip = f"这张发票已在「{recorded['project']}」核对。再次确认将使用本次经费来源。"
         self.seller.set(data.seller)
         self.bought.set(data.date)
         self.total.set(data.gross)
@@ -259,6 +306,7 @@ class App:
         self.status.set(tip)
         self.skip.configure(state="normal")
         self.save.configure(state="normal")
+        self.confirm_button.configure(state="normal")
         self.rename_button.configure(state="normal")
         if self.auto.get() and named and data.date and data.seller and data.gross and data.items:
             if data.suggestion or len(data.items) <= CAPACITY:
@@ -267,7 +315,9 @@ class App:
     def rename_pdf(self, report=True):
         try:
             self.path = rename_invoice(self.path, self.person.get(), self.total.get(), self.invoice_number.get())
-        except (ValueError, OSError, InvalidOperation) as error:
+            if self.current_digest:
+                self.ledger.update_pdf(self.current_digest, self.path)
+        except (ValueError, OSError, InvalidOperation, sqlite3.Error) as error:
             if report:
                 message = "请填写有效的发票价税合计。" if isinstance(error, InvalidOperation) else str(error)
                 messagebox.showwarning("PDF 未改名", message)
@@ -280,6 +330,24 @@ class App:
     def open_original(self):
         if self.path:
             os.startfile(self.path)
+
+    def save_ledger(self, word=None):
+        day = date.fromisoformat(self.bought.get().strip()).isoformat()
+        cents = amount_cents(self.total.get())
+        if cents is None:
+            raise ValueError("请填写发票上的价税合计，金额须精确到分。")
+        self.ledger.confirm(
+            self.current_digest, day, self.fund.get().strip(), self.person.get().strip(),
+            self.invoice_number.get().strip(), self.seller.get().strip(), cents, self.path, word,
+        )
+
+    def confirm_amount(self):
+        try:
+            self.save_ledger()
+        except (ValueError, sqlite3.Error) as error:
+            messagebox.showwarning("无法确认金额", str(error))
+            return
+        self.status.set("金额已确认，可在发票台账查看汇总。")
 
     def verified_form(self):
         values = {key: variable.get().strip() for key, variable in (
@@ -334,7 +402,7 @@ class App:
                 return
             folder = Path(self.acceptance_dir.get())
             stem = self.path.stem[:64].rstrip(" .")
-            invoice_id = f"urn:sha256:{digest_file(self.path)}"
+            invoice_id = f"urn:sha256:{self.current_digest}"
             target = acceptance_path(folder, stem, invoice_id)
             replace = stored_invoice_id(target) == invoice_id
             if replace and not messagebox.askyesno("文件已存在", f"是否覆盖 {target.name}？"):
@@ -354,6 +422,11 @@ class App:
             return
         except (ValueError, OSError, TimeoutExpired) as error:
             messagebox.showwarning("生成遇到问题", str(error))
+            return
+        try:
+            self.save_ledger(target)
+        except (ValueError, sqlite3.Error) as error:
+            messagebox.showwarning("Word 已保存，台账更新失败", f"{target}\n{error}")
             return
         self.next()
         if not self.path:
