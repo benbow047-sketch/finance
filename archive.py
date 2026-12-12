@@ -12,29 +12,30 @@ from invoice import ZERO, decimal, money
 
 PERSON = r"[\u3400-\u9fff·]{2,8}"
 AMOUNT = r"\d+(?:\.\d{1,2})?"
-NAMED_INVOICE = re.compile(rf"({PERSON})\s*_\s*{AMOUNT}(?: \(\d+\))?(?:_(.+))?")
+NUMBER_FIRST = re.compile(rf"(?P<number>.+)_(?P<person>[^_]{{1,40}})_{AMOUNT}(?: \(\d+\))?")
+NAME_FIRST = re.compile(rf"(?P<person>[^_]{{1,40}})\s*_\s*{AMOUNT}(?: \(\d+\))?(?:_(?P<number>.+))?")
 INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
-def name_from_filename(path):
+def invoice_filename_fields(path):
     stem = path.stem.strip()
-    match = NAMED_INVOICE.fullmatch(stem) or re.fullmatch(rf"{AMOUNT}\s*\+\s*({PERSON})", stem)
-    if match:
-        name = match[1]
-        if name not in {"发票", "电子发票", "普通发票", "增值税发票", "报销发票"}:
-            return name
-    return ""
+    for pattern in (NUMBER_FIRST, NAME_FIRST):
+        match = pattern.fullmatch(stem)
+        if match and valid_filename_person(match["person"]):
+            return match["person"].strip(), (match["number"] or "").strip()
+    match = re.fullmatch(rf"{AMOUNT}\s*\+\s*({PERSON})", stem)
+    return (match[1], "") if match and valid_filename_person(match[1]) else ("", "")
 
 
-def number_from_filename(path):
-    match = NAMED_INVOICE.fullmatch(path.stem.strip())
-    return (match[2] or "") if match and name_from_filename(path) else ""
+def valid_filename_person(person):
+    return (any(char.isalpha() for char in person)
+            and person.strip() not in {"发票", "电子发票", "普通发票", "增值税发票", "报销发票"})
 
 
-def move_pdf(source, directory, stem, tail=""):
+def move_pdf(source, directory, stem):
     for sequence in count(1):
         suffix = "" if sequence == 1 else f" ({sequence})"
-        target = directory / f"{stem}{suffix}{tail}.pdf"
+        target = directory / f"{stem}{suffix}.pdf"
         if target == source:
             return source
         if target.exists():
@@ -46,7 +47,7 @@ def move_pdf(source, directory, stem, tail=""):
             continue
 
 
-def rename_invoice(path, person, amount, number):
+def invoice_stem(person, amount, number):
     person = person.strip()
     if not person or len(person) > 40 or INVALID_FILENAME.search(person):
         raise ValueError("请填写有效的报销人姓名，最多 40 个字符。")
@@ -56,7 +57,11 @@ def rename_invoice(path, person, amount, number):
     total = decimal(amount)
     if total <= ZERO or money(total) != total:
         raise ValueError("请填写大于零且精确到分的发票价税合计。")
-    return move_pdf(path, path.parent, f"{person}_{total:.2f}", f"_{number}")
+    return f"{number}_{person}_{total:.2f}"
+
+
+def rename_invoice(path, person, amount, number):
+    return move_pdf(path, path.parent, invoice_stem(person, amount, number))
 
 
 def known_folder(folder_id, fallback):
@@ -73,29 +78,59 @@ def default_archive_dir():
     return known_folder(5, "Documents") / "报销归档"
 
 
-def load_output_dirs(settings):
+def read_settings(settings):
     try:
         values = json.loads(settings.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        values = {}
-    if not isinstance(values, dict):
-        values = {}
+        return {}
+    return values if isinstance(values, dict) else {}
 
-    def selected_dir(key):
-        value = values.get(key)
-        return Path(value) if isinstance(value, str) and Path(value).is_absolute() else None
 
-    archive = selected_dir("archive") or default_archive_dir()
-    acceptance = selected_dir("acceptance") or archive.parent / "非固定资产验收单"
+def selected_dir(values, key):
+    value = values.get(key)
+    return Path(value) if isinstance(value, str) and Path(value).is_absolute() else None
+
+
+def load_output_dirs(settings):
+    values = read_settings(settings)
+    archive = selected_dir(values, "archive") or default_archive_dir()
+    acceptance = selected_dir(values, "acceptance") or archive.parent / "非固定资产验收单"
     return archive, acceptance
 
 
-def save_output_dirs(settings, archive, acceptance):
+def load_inbox_dir(settings):
+    return selected_dir(read_settings(settings), "inbox")
+
+
+def save_output_dirs(settings, archive, acceptance, inbox=None, *,
+                     archive_enabled=True, word_enabled=True, fund_history=(), removed_funds=(), inbox_recursive=False):
+    values = read_settings(settings)
+    values.update(archive=str(archive), acceptance=str(acceptance), archive_enabled=archive_enabled,
+                  word_enabled=word_enabled, inbox_recursive=inbox_recursive)
+    for key, value in (("fund_history", list(fund_history)), ("removed_funds", sorted(removed_funds)),
+                       ("inbox", str(inbox) if inbox else "")):
+        if value:
+            values[key] = value
+        else:
+            values.pop(key, None)
+    write_settings(settings, values)
+
+
+def save_print_printer(settings, printer):
+    values = read_settings(settings)
+    if printer:
+        values["print_printer"] = printer
+    else:
+        values.pop("print_printer", None)
+    write_settings(settings, values)
+
+
+def write_settings(settings, values):
     fd, temp = tempfile.mkstemp(dir=settings.parent, suffix=".tmp")
     draft = Path(temp)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"archive": str(archive), "acceptance": str(acceptance)}, stream, ensure_ascii=False)
+            json.dump(values, stream, ensure_ascii=False)
         draft.replace(settings)
     finally:
         draft.unlink(missing_ok=True)
@@ -106,16 +141,25 @@ def digest_file(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def archive_invoice(source, root):
+def archive_invoice(source, root, *, expected_digest=None):
+    path, _ = copy_invoice(source, root, expected_digest=expected_digest)
+    return path
+
+
+def copy_invoice(source, root, *, expected_digest=None):
     if source.parent.resolve() == root.resolve():
-        return source
+        if expected_digest and digest_file(source) != expected_digest:
+            raise OSError("原发票内容已变化，请重新导入。")
+        return source, False
     size = source.stat().st_size
     digest = digest_file(source)
+    if expected_digest and digest != expected_digest:
+        raise OSError("原发票内容已变化，请重新导入。")
     root.mkdir(parents=True, exist_ok=True)
     for existing in root.iterdir():
         if (existing.suffix.lower() == ".pdf" and existing.is_file()
                 and existing.stat().st_size == size and digest_file(existing) == digest):
-            return existing
+            return existing, False
     fd, temp = tempfile.mkstemp(dir=root, suffix=".tmp")
     draft = Path(temp)
     try:
@@ -125,6 +169,6 @@ def archive_invoice(source, root):
         if digest_file(draft) != digest:
             raise OSError("复制期间原发票发生变化，请重新选择。")
         stem = source.stem[:85].rstrip(" .") or "发票"
-        return move_pdf(draft, root, stem)
+        return move_pdf(draft, root, stem), True
     finally:
         draft.unlink(missing_ok=True)

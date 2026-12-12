@@ -4,6 +4,7 @@ from itertools import count
 from pathlib import Path
 import re
 import subprocess
+from threading import Lock
 from zipfile import BadZipFile, ZipFile
 from lxml import etree
 
@@ -18,6 +19,7 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 PROJECT_UNIT = "信息与通信工程学院"
 STORAGE = "信息与通信工程学院416"
 CAPACITY = 6
+WORD_LOCK = Lock()
 
 
 class PageOverflow(ValueError):
@@ -33,11 +35,11 @@ def stored_invoice_id(path):
         return None
 
 
-def acceptance_path(folder, stem, invoice_id):
+def acceptance_path(folder, stem, invoice_id, reserved=()):
     for sequence in count(1):
         suffix = "" if sequence == 1 else f" ({sequence})"
-        path = folder / f"非固定资产验收单-{stem}{suffix}.docx"
-        if not path.exists() or stored_invoice_id(path) == invoice_id:
+        path = folder / f"{stem}{suffix}.docx"
+        if path not in reserved and (not path.exists() or stored_invoice_id(path) == invoice_id):
             return path
 
 
@@ -120,16 +122,21 @@ def render_single_page(path, fields, items, pdf=None, *, invoice_id=None):
 
 
 def check_page(document, pdf=None):
+    if word_pages(document, pdf) != 1:
+        raise PageOverflow("这份验收单超出一页。请合并或精简物资名称后重试。")
+
+
+def word_pages(document, pdf=None):
     args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             str(ROOT / "check-word.ps1"), "-Document", str(document)]
     if pdf:
         args += ["-Render", str(pdf)]
-    result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
+    with WORD_LOCK:
+        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode:
         raise ValueError("无法用 Microsoft Word 检查页数。请确认 Word 可正常启动后重试。")
     count = result.stdout.strip()
     if not re.fullmatch(r"[1-9][0-9]*", count):
         raise ValueError("Microsoft Word 未返回有效页数，请重试。")
-    if count != "1":
-        raise PageOverflow("这份验收单超出一页。请合并或精简物资名称后重试。")
+    return int(count)

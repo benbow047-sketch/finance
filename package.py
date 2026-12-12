@@ -5,8 +5,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 app = Path(__file__).resolve().parent
-files = ("app.py", "archive.py", "desktop_style.py", "invoice_tabs.py", "invoice.py", "forms.py", "ledger.py", "ledger_view.py", "template.docx",
-         "check-word.ps1", "start.ps1", "使用说明.txt", "启动验收单工具.cmd")
+files = ("app.py", "archive.py", "desktop_style.py", "inbox_monitor.py", "invoice_tabs.py", "invoice.py", "forms.py", "ledger.py", "ledger_view.py", "template.docx", "finance.ico",
+         "printing.py", "check-word.ps1", "start.ps1", "使用说明.txt", "启动验收单工具.cmd")
 
 
 def main():

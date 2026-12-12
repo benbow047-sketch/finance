@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
+from threading import Lock
 import unicodedata
 
 ZERO = Decimal("0")
@@ -10,6 +11,7 @@ CENT = Decimal("0.01")
 NUMBER = r"\d+(?:\.\d+)?"
 MONEY = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}"
 LINE_MONEY = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+PDFIUM_LOCK = Lock()
 
 
 def money(value):
@@ -68,7 +70,7 @@ def invoice_image(path, filename):
     from pypdfium2 import PdfDocument, PdfiumError
 
     try:
-        with closing(PdfDocument(path)) as document:
+        with PDFIUM_LOCK, closing(PdfDocument(path)) as document:
             if len(document) != 1:
                 raise ValueError("此 PDF 含多页，请按发票拆为单页，或核对原件后补录。")
             with closing(document[0]) as page:
