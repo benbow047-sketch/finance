@@ -5,7 +5,15 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-from desktop_style import ACCENT, ACCENT_SOFT, BORDER, LEDGER, SURFACE
+from desktop_style import ACCENT, ACCENT_SOFT, LEDGER, SURFACE, TEXT, fit_canvas_content
+
+CARD_BANDS = {
+    "已出单": ("#A2C69A", "#D2E7C7"),
+    "已核对": ("#A2C69A", "#D2E7C7"),
+    "等待识别": ("#D4B35F", "#F4DF97"),
+    "识别中": ("#D4B35F", "#F4DF97"),
+}
+DEFAULT_BAND = ("#A6AFE0", "#D4DBF8")
 
 @dataclass(eq=False)
 class BatchInvoice:
@@ -49,12 +57,7 @@ class InvoiceList(ttk.Frame):
         self.canvas.configure(yscrollcommand=scrollbar.set)
         self.strip = ttk.Frame(self.canvas, style="Ledger.TFrame")
         window = self.canvas.create_window(0, 0, anchor="nw", window=self.strip)
-        def resize_strip(event):
-            if float(self.canvas.itemcget(window, "width")) != event.width:
-                self.canvas.itemconfigure(window, width=event.width)
-
-        self.canvas.bind("<Configure>", resize_strip)
-        self.strip.bind("<Configure>", lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        fit_canvas_content(self.canvas, self.strip, window)
         self.canvas.bind("<MouseWheel>", self.scroll)
 
     def scroll(self, event):
@@ -77,11 +80,14 @@ class InvoiceList(ttk.Frame):
             group.pack(fill="x", padx=(1, 4), pady=(0, 5))
             card = tk.Canvas(group, width=1, height=1, background=LEDGER, highlightthickness=0)
             card.place(x=0, y=0, relwidth=1, relheight=1)
-            card.create_polygon(0, 0, 2, 0, 2, 2, 0, 2, fill=SURFACE, outline=BORDER,
+            points = (0, 0, 2, 0, 2, 2, 0, 2)
+            card.create_polygon(*points, fill=TEXT, smooth=True, splinesteps=12, tags="shadow")
+            card.create_polygon(*points, fill=SURFACE, outline=TEXT,
                                 smooth=True, splinesteps=12, tags="tab")
-            card.bind("<Configure>", self.resize_card)
+            card.create_polygon(*points, fill=DEFAULT_BAND[0], tags="band")
+            card.bind("<Configure>", lambda event: self.draw_card(event.widget))
             content = ttk.Frame(group, style="Invoice.TFrame")
-            content.pack(fill="x", padx=8, pady=6)
+            content.pack(fill="x", padx=(18, 10), pady=8)
             button = ttk.Button(content, style="Invoice.TButton", command=lambda i=index: self.select(i),
                                 cursor="hand2")
             close = ttk.Button(content, text="×", width=2, style="InvoiceClose.TButton",
@@ -107,12 +113,15 @@ class InvoiceList(ttk.Frame):
         self.strip.update_idletasks()
         self.canvas.yview_moveto(top / max(self.strip.winfo_height(), 1))
 
-    def update_row(self, index, text, amount, selected, removable):
+    def update_row(self, index, text, amount, selected, removable, state=""):
         prefix = "SelectedInvoice" if selected else "Invoice"
         card = self.cards[index]
         card.itemconfigure("tab", fill=ACCENT_SOFT if selected else SURFACE)
+        band, _ = CARD_BANDS.get(state, DEFAULT_BAND)
+        card.itemconfigure("band", fill=band)
         focused = self.focus_get() in (self.buttons[index], self.close_buttons[index])
-        self.focus_card(card, focused, selected)
+        self.focus_card(card, focused)
+        self.draw_card(card)
         self.contents[index].configure(style=f"{prefix}.TFrame")
         self.buttons[index].configure(text=text, style=f"{prefix}.TButton")
         self.amounts[index].configure(text=amount, style=f"{prefix}.TLabel")
@@ -120,20 +129,39 @@ class InvoiceList(ttk.Frame):
                                             state="normal" if removable else "disabled")
 
     @staticmethod
-    def resize_card(event):
-        left, top, right, bottom, radius = 1, 1, event.width - 2, event.height - 2, 8
-        event.widget.coords("tab",
-                            left + radius, top, right - radius, top, right, top,
-                            right, top + radius, right, bottom - radius, right, bottom,
-                            right - radius, bottom, left + radius, bottom, left, bottom,
-                            left, bottom - radius, left, top + radius, left, top)
+    def draw_card(card):
+        width, height = card.winfo_width(), card.winfo_height()
+        if width < 30 or height < 22:
+            return
+        selected = card.itemcget("tab", "fill") == ACCENT_SOFT
+        band = card.itemcget("band", "fill")
+        appearance = (width, height, selected, band)
+        if getattr(card, "drawn_appearance", None) == appearance:
+            return
+        card.drawn_appearance = appearance
+        left, top = (1, 1) if selected else (4, 3)
+        right, bottom = width - left - 4, height - top - 4
+        radius = 7
+
+        def shape(x1, y1, x2, y2):
+            return (x1 + radius, y1, x2 - radius, y1, x2, y1,
+                    x2, y1 + radius, x2, y2 - radius, x2, y2,
+                    x2 - radius, y2, x1 + radius, y2, x1, y2,
+                    x1, y2 - radius, x1, y1 + radius, x1, y1)
+
+        card.coords("shadow", *shape(left + 2, top + 3, right + 2, bottom + 3))
+        card.coords("tab", *shape(left, top, right, bottom))
+        band_right = left + 12
+        card.coords("band", left + 1, top + 6, left + 5, top + 1, band_right, top + 1,
+                    band_right, bottom - 1, left + 5, bottom - 1, left + 1, bottom - 6)
+        stripe = next((light for color, light in CARD_BANDS.values() if color == band), DEFAULT_BAND[1])
+        card.delete("stripe")
+        for y in range(top + 11, bottom - 5, 7):
+            card.create_line(left + 3, y, band_right - 1, y - 5, fill=stripe, width=2, tags="stripe")
 
     @staticmethod
-    def focus_card(card, focused, selected=None):
-        if selected is None:
-            selected = card.itemcget("tab", "fill") == ACCENT_SOFT
-        outline = ACCENT if focused else "#AEBFEF" if selected else BORDER
-        card.itemconfigure("tab", outline=outline, width=2 if focused else 1)
+    def focus_card(card, focused):
+        card.itemconfigure("tab", outline=ACCENT if focused else TEXT, width=2 if focused else 1)
 
     def reveal(self, index):
         self.update_idletasks()

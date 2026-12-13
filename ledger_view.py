@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from archive import read_settings, save_print_printer
+from desktop_style import present_window
 from ledger import amount_text, status
 from printing import print_batch, printer_names
 
@@ -109,6 +110,7 @@ class LedgerWindow:
         self.drag_y = 0
         self.drag_end = None
         self.window = tk.Toplevel(root)
+        self.window.withdraw()
         self.window.title("发票台账与金额汇总")
         self.window.geometry("1050x600")
         self.window.minsize(900, 475)
@@ -148,10 +150,9 @@ class LedgerWindow:
         self.missing_note = ttk.Label(frame, style="Muted.TLabel")
         table = ttk.Frame(frame, style="Card.TFrame")
         self.table = table
-        table.pack(fill="both", expand=True)
         headers = ("开票日期", "经费来源", "报销人", "编号", "发票号码", "供货单位", "含税金额", "状态")
         self.tree = ttk.Treeview(table, columns=headers, show="headings", selectmode="extended")
-        for name, width in zip(headers, (92, 150, 80, 65, 150, 165, 100, 74)):
+        for name, width in zip(headers, (92, 145, 75, 59, 147, 153, 96, 69)):
             self.tree.heading(name, text=name)
             self.tree.column(name, width=width, anchor="e" if name == "含税金额" else "w")
         scrolling = ttk.Scrollbar(table, command=self.tree.yview)
@@ -169,9 +170,8 @@ class LedgerWindow:
         self.copy_menu = tk.Menu(self.window, tearoff=False)
         self.copy_menu.add_command(label="复制此字段")
         self.copy_menu.add_command(label="复制所选行", command=self.copy_selected)
-        self.tree.tag_configure("alternate", background="#F1F7F8")
+        self.tree.tag_configure("alternate", background="#F6F3EB")
         printer_bar = ttk.Frame(frame)
-        printer_bar.pack(fill="x", pady=(8, 0))
         ttk.Label(printer_bar, text="打印机").pack(side="left", padx=(0, 6))
         saved = read_settings(settings).get("print_printer") if settings else None
         self.printer = tk.StringVar(value=saved if isinstance(saved, str) and saved else SYSTEM_PRINTER)
@@ -180,7 +180,7 @@ class LedgerWindow:
         self.printer_picker.pack(side="left", fill="x")
         self.printer_picker.bind("<<ComboboxSelected>>", self.save_printer_choice)
         actions = ttk.Frame(frame)
-        actions.pack(fill="x", pady=(10, 0))
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
         self.print_buttons = []
         for column, label in (("pdf", "发票"), ("word", "验收单")):
             open_label = "打开发票 PDF" if column == "pdf" else "打开验收单"
@@ -195,9 +195,12 @@ class LedgerWindow:
         ttk.Checkbutton(actions, text="同时清理对应文件", variable=self.remove_files).pack(side="right", padx=(0, 6))
         self.copy_hint = tk.StringVar(value="右键复制字段 · Ctrl+C 复制所选行")
         ttk.Label(printer_bar, textvariable=self.copy_hint, style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        printer_bar.pack(side="bottom", fill="x", pady=(8, 0))
+        table.pack(fill="both", expand=True)
         self.window.bind("<Destroy>", self.cancel_print_callback)
         self.tree.bind("<Destroy>", self.stop_drag_selection)
         self.refresh()
+        present_window(self.window)
 
     def select_all(self, _event=None):
         self.tree.selection_set(self.tree.get_children())

@@ -11,11 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import Image, ImageTk
+
 from archive import (
     copy_invoice, digest_file, invoice_filename_fields, invoice_stem, load_inbox_dir, load_output_dirs,
     read_settings, rename_invoice, save_output_dirs,
 )
-from desktop_style import FONT, SURFACE, configure_desktop
+from desktop_style import FONT, SURFACE, configure_desktop, fit_canvas_content, present_window
 from forms import CAPACITY, PROJECT_UNIT, STORAGE, acceptance_path, render_single_page, stored_invoice_id
 from inbox_monitor import InboxMonitor
 from invoice import Item, Invoice, ZERO, decimal, invoice_image, money, parse_invoice
@@ -54,6 +56,30 @@ def write_word(target, fields, items, invoice_id, replace):
             draft.replace(target)
         else:
             draft.rename(target)
+
+
+def show_path_end(entry, variable):
+    pending = None
+
+    def scroll():
+        nonlocal pending
+        pending = None
+        entry.xview_moveto(1)
+
+    def schedule(*_):
+        nonlocal pending
+        if pending is None:
+            pending = entry.after_idle(scroll)
+
+    trace = variable.trace_add("write", schedule)
+
+    def cancel(_event):
+        if pending is not None:
+            entry.after_cancel(pending)
+        variable.trace_remove("write", trace)
+
+    entry.bind("<Destroy>", cancel, add=True)
+    schedule()
 
 
 class App:
@@ -113,43 +139,49 @@ class App:
         root.minsize(850, 720)
         configure_desktop(root)
 
-        header = ttk.Frame(root, style="Card.TFrame", padding=(22, 9))
+        header = ttk.Frame(root, style="Surface.TFrame", padding=(22, 9))
         header.pack(fill="x")
-        ttk.Label(header, text="▤", style="Mark.TLabel").pack(side="left", padx=(0, 8))
+        with Image.open(ROOT / "finance.ico") as icon:
+            self.header_icon = ImageTk.PhotoImage(icon.ico.getimage((32, 32)), master=root)
+        ttk.Label(header, image=self.header_icon, style="Card.TLabel").pack(side="left", padx=(0, 8))
         ttk.Label(header, text="非固定资产验收单", style="Brand.TLabel").pack(side="left")
         self.settings_button = ttk.Button(header, text="报销设置", command=self.toggle_settings, style="Quiet.TButton")
         self.settings_button.pack(side="right")
         ttk.Button(header, text="发票台账", style="Quiet.TButton",
                    command=lambda: LedgerWindow(root, self.ledger, self.on_ledger_removed,
                                                 self.word_jobs_digests, settings=self.settings)).pack(side="right", padx=5)
+        ttk.Separator(root).pack(fill="x")
 
         frame = ttk.Frame(root, padding=(22, 15))
         frame.pack(fill="both", expand=True)
         heading = ttk.Frame(frame)
         heading.pack(fill="x", pady=(0, 8))
-        heading.columnconfigure(1, weight=1)
-        ttk.Label(heading, text="发票核对", style="Title.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(heading, text="经费来源", style="Muted.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 8))
-        fund_controls = ttk.Frame(heading)
-        fund_controls.grid(row=1, column=1, sticky="w", pady=(4, 0))
-        self.fund_entry = ttk.Combobox(fund_controls, textvariable=self.fund, width=32, values=self.fund_history)
-        self.fund_entry.pack(side="left")
+        ttk.Label(heading, text="发票核对", style="Title.TLabel").pack(side="left")
+        self.select = ttk.Button(heading, text="＋ 导入发票 PDF", command=self.choose, style="Primary.TButton")
+        self.select.pack(side="right")
+
+        settings_card = ttk.Frame(frame, style="SettingsCard.TFrame", padding=(12, 8))
+        settings_card.pack(fill="x", pady=(0, 11))
+        settings_card.columnconfigure(0, weight=2, uniform="settings")
+        settings_card.columnconfigure(1, weight=3, uniform="settings")
+        settings = ttk.Frame(settings_card, style="Settings.TFrame")
+        settings.grid(row=0, column=0, sticky="nsew", padx=(0, 13))
+        settings.columnconfigure(0, weight=1)
+        ttk.Label(settings, text="经费来源", style="Settings.TLabel").grid(row=0, column=0, sticky="w")
+        fund_controls = ttk.Frame(settings, style="Settings.TFrame")
+        fund_controls.grid(row=1, column=0, sticky="ew", pady=(2, 5))
+        self.fund_entry = ttk.Combobox(fund_controls, textvariable=self.fund, width=10,
+                                      values=self.fund_history, style="Settings.TCombobox")
+        self.fund_entry.pack(side="left", fill="x", expand=True)
         ttk.Button(fund_controls, text="管理历史", command=self.manage_fund_history,
                    style="Compact.TButton").pack(side="left", padx=(6, 0))
         self.fund_entry.focus_set()
-        self.select = ttk.Button(heading, text="＋ 导入发票 PDF", command=self.choose)
-        self.select.grid(row=0, column=2, rowspan=2, sticky="e")
+        self.unit_panel = ttk.Frame(settings, style="Settings.TFrame")
+        self.unit_panel.grid(row=2, column=0, sticky="ew")
+        self.unit_panel.columnconfigure(0, weight=1)
+        self.stacked_field(self.unit_panel, 0, 0, "使用单位", self.unit, settings=True)
 
-        self.settings_panel = ttk.Frame(frame, style="Card.TFrame", padding=(12, 8))
-        self.settings_panel.columnconfigure(0, weight=1, uniform="settings")
-        self.settings_panel.columnconfigure(1, weight=1, uniform="settings")
-        settings = ttk.Frame(self.settings_panel, style="Surface.TFrame")
-        settings.grid(row=0, column=0, sticky="nsew", padx=(0, 13))
-        settings.columnconfigure(0, weight=1)
-        self.stacked_field(settings, 0, 0, "使用单位", self.unit)
-        self.stacked_field(settings, 2, 0, "存放地点或使用人", self.storage)
-
-        destinations = ttk.Frame(self.settings_panel, style="Surface.TFrame")
+        destinations = self.settings_panel = ttk.Frame(settings_card, style="Settings.TFrame")
         destinations.grid(row=0, column=1, sticky="nsew")
         destinations.columnconfigure(0, weight=1)
         self.select_archive = self.directory_row(destinations, 0, "发票归档路径", self.archive_dir,
@@ -157,34 +189,33 @@ class App:
         self.select_acceptance = self.directory_row(destinations, 2, "非固定资产验收单路径", self.acceptance_dir,
                                                     self.word_enabled)
 
-        self.inbox_panel = ttk.Frame(frame, padding=(0, 3))
-        inbox = self.inbox_panel
-        inbox.pack(fill="x", pady=(0, 6))
+        ttk.Separator(settings_card).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 6))
+        inbox = ttk.Frame(settings_card, style="Settings.TFrame", padding=(0, 2))
+        inbox.grid(row=2, column=0, columnspan=2, sticky="ew")
         inbox.columnconfigure(1, weight=1)
-        ttk.Label(inbox, text="待处理发票目录").grid(row=0, column=0, padx=(0, 8))
-        inbox_path = ttk.Entry(inbox, textvariable=self.inbox_dir, state="readonly", width=15)
+        ttk.Label(inbox, text="待处理发票目录", style="Settings.TLabel").grid(row=0, column=0, padx=(0, 8))
+        inbox_path = ttk.Entry(inbox, textvariable=self.inbox_dir, state="readonly", width=12,
+                               style="Folder.Settings.TEntry")
         inbox_path.grid(row=0, column=1, sticky="ew")
-        self.inbox_dir.trace_add("write", lambda *_: inbox_path.after_idle(inbox_path.xview_moveto, 1))
-        inbox_path.after_idle(inbox_path.xview_moveto, 1)
+        show_path_end(inbox_path, self.inbox_dir)
         self.select_inbox = ttk.Button(inbox, text="选择", style="Compact.TButton",
                                       command=lambda: self.choose_directory("待处理发票目录", self.inbox_dir))
         self.select_inbox.grid(row=0, column=2, padx=(6, 4))
-        ttk.Button(inbox, text="打开", style="Compact.TButton", command=self.open_inbox).grid(row=0, column=3)
+        ttk.Button(inbox, text="打开", style="Quiet.TButton", command=self.open_inbox).grid(row=0, column=3)
         self.recursive_inbox = ttk.Checkbutton(inbox, text="包含子文件夹", variable=self.inbox_recursive,
-                                              command=self.save_settings)
+                                              command=self.save_settings, style="Settings.TCheckbutton")
         self.recursive_inbox.grid(row=0, column=4, sticky="w", padx=(8, 2))
-        ttk.Label(inbox, textvariable=self.monitor_status, width=18, style="Muted.TLabel").grid(
+        ttk.Label(inbox, textvariable=self.monitor_status, width=18, style="Settings.TLabel").grid(
             row=0, column=5, sticky="e", padx=(8, 4))
         self.watch_button = ttk.Button(inbox, text="开始监控", command=self.toggle_monitor, style="Compact.TButton")
         self.watch_button.grid(row=0, column=6)
-        ttk.Separator(frame).pack(fill="x", pady=(0, 9))
 
-        workspace = ttk.Frame(frame, style="Card.TFrame", padding=1)
+        workspace = ttk.Frame(frame)
         workspace.pack(fill="both", expand=True)
         workspace.rowconfigure(0, weight=1)
-        workspace.columnconfigure(2, weight=1)
-        queue = ttk.Frame(workspace, style="Ledger.TFrame", padding=(9, 8))
-        queue.grid(row=0, column=0, sticky="nsew")
+        workspace.columnconfigure(1, weight=1)
+        queue = ttk.Frame(workspace, style="Card.TFrame", padding=(9, 8))
+        queue.grid(row=0, column=0, sticky="nsew", padx=(0, 11))
         top = ttk.Frame(queue, style="Ledger.TFrame")
         top.pack(fill="x", pady=(0, 5))
         ttk.Label(top, text="本批发票", style="LedgerHeading.TLabel").pack(side="left")
@@ -192,20 +223,17 @@ class App:
                                        style="Quiet.TButton")
         self.clear_button.pack(side="right")
         ttk.Label(top, textvariable=self.batch_count, style="LedgerMuted.TLabel").pack(side="right", padx=(0, 3))
-        ttk.Separator(queue).pack(fill="x")
         self.tabs = InvoiceList(queue, self.select_invoice, self.remove_invoice)
         self.tabs.pack(fill="both", expand=True)
-        ttk.Separator(queue).pack(fill="x", pady=(5, 8))
-        totals = ttk.Frame(queue, style="Ledger.TFrame")
-        totals.pack(fill="x", pady=(0, 4))
-        ttk.Label(totals, text="本批含税合计", style="LedgerHeading.TLabel").pack(anchor="w")
-        amount = ttk.Label(totals, textvariable=self.summary, style="BatchAmount.TLabel", anchor="e", width=1)
+        totals = ttk.Frame(queue, style="Total.TFrame", padding=(9, 4))
+        totals.pack(fill="x", pady=(6, 0))
+        ttk.Label(totals, text="本批含税合计", style="Total.TLabel").pack(anchor="w")
+        amount = ttk.Label(totals, textvariable=self.summary, style="BatchAmount.TLabel", anchor="w", width=1)
         amount.pack(fill="x")
-        ttk.Label(totals, textvariable=self.batch_progress, style="LedgerMuted.TLabel").pack(anchor="w")
-        ttk.Separator(workspace, orient="vertical").grid(row=0, column=1, sticky="ns")
+        ttk.Label(totals, textvariable=self.batch_progress, style="Total.TLabel").pack(anchor="w")
 
-        detail = ttk.Frame(workspace, style="Surface.TFrame", padding=(13, 9))
-        detail.grid(row=0, column=2, sticky="nsew")
+        detail = ttk.Frame(workspace, style="Card.TFrame", padding=(13, 9))
+        detail.grid(row=0, column=1, sticky="nsew")
         detail.columnconfigure(0, weight=1)
         detail.rowconfigure(3, weight=1)
         selected = ttk.Frame(detail, style="Surface.TFrame")
@@ -220,7 +248,7 @@ class App:
         ttk.Label(selected, textvariable=self.filename, width=1, style="CardMuted.TLabel").grid(
             row=1, column=0, sticky="ew", pady=(2, 0))
         self.rename_button = ttk.Button(selected, text="重命名 PDF", command=self.rename_pdf, state="disabled",
-                                        style="Quiet.TButton")
+                                        style="Compact.TButton")
         self.rename_button.grid(row=0, column=1, rowspan=2, padx=(4, 4))
         self.original = ttk.Button(selected, text="查看原发票", command=self.open_original, state="disabled",
                                    style="Compact.TButton")
@@ -234,7 +262,8 @@ class App:
         self.person_entry = self.stacked_field(fields, 0, 0, "报销人姓名", self.person)
         self.number_entry = self.stacked_field(fields, 0, 1, "编号", self.invoice_number)
         date_entry = self.stacked_field(fields, 0, 2, "开票日期 (YYYY-MM-DD)", self.bought)
-        seller_entry = self.stacked_field(fields, 2, 0, "供货单位", self.seller, span=2)
+        seller_entry = self.stacked_field(fields, 2, 0, "供货单位", self.seller)
+        self.stacked_field(fields, 2, 1, "存放地点或使用人", self.storage)
         total_entry = self.stacked_field(fields, 2, 2, "价税合计（元）", self.total)
         total_entry.bind("<FocusOut>", self.finish_form_edit)
         self.form_entries.extend((date_entry, seller_entry, total_entry))
@@ -261,12 +290,7 @@ class App:
         canvas.configure(yscrollcommand=scroll.set)
         self.table = ttk.Frame(canvas, style="Surface.TFrame")
         table_item = canvas.create_window(0, 0, window=self.table, anchor="nw")
-        self.table.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
-        def resize_table(event):
-            if float(canvas.itemcget(table_item, "width")) != event.width:
-                canvas.itemconfigure(table_item, width=event.width)
-
-        canvas.bind("<Configure>", resize_table)
+        fit_canvas_content(canvas, self.table, table_item)
 
         def scroll_items(event):
             canvas.yview_scroll(-int(event.delta / 120), "units")
@@ -313,17 +337,21 @@ class App:
 
     def toggle_settings(self):
         if self.settings_panel.winfo_manager():
-            self.settings_panel.pack_forget()
+            self.settings_panel.grid_remove()
+            self.unit_panel.grid_remove()
             self.settings_button.configure(text="报销设置")
         else:
-            self.settings_panel.pack(fill="x", before=self.inbox_panel, pady=(0, 6))
+            self.settings_panel.grid()
+            self.unit_panel.grid()
             self.settings_button.configure(text="收起设置")
 
     @staticmethod
-    def stacked_field(frame, row, column, label, variable, span=1):
-        ttk.Label(frame, text=label, style="CardMuted.TLabel").grid(row=row, column=column, sticky="w")
-        entry = ttk.Entry(frame, textvariable=variable, width=12)
-        entry.grid(row=row + 1, column=column, columnspan=span, sticky="ew", padx=(0, 6), pady=(2, 5))
+    def stacked_field(frame, row, column, label, variable, *, settings=False):
+        label_style = "Settings.TLabel" if settings else "CardMuted.TLabel"
+        entry_style = "Unit.Settings.TEntry" if settings else "Field.TEntry"
+        ttk.Label(frame, text=label, style=label_style).grid(row=row, column=column, sticky="w")
+        entry = ttk.Entry(frame, textvariable=variable, width=12, style=entry_style)
+        entry.grid(row=row + 1, column=column, sticky="ew", padx=(0, 6), pady=(2, 5))
         return entry
 
     def change_mode(self, _event=None):
@@ -342,12 +370,13 @@ class App:
             self.group_entry.configure(state="normal" if editable and mode == "其他合并" else "readonly")
 
     def directory_row(self, frame, row, label, variable, enabled):
-        ttk.Label(frame, text=label, style="CardMuted.TLabel").grid(
+        ttk.Label(frame, text=label, style="Settings.TLabel").grid(
             row=row, column=0, columnspan=4, sticky="w", pady=(1, 0))
-        toggle = ttk.Button(frame, width=7, style="Compact.TButton")
+        toggle = ttk.Button(frame, style="Switch.TButton", compound="left")
 
         def update_toggle():
-            toggle.configure(text="已启用" if enabled.get() else "已停用")
+            active = enabled.get()
+            toggle.configure(text="已启用" if active else "已停用", image=self.root.switch_images[active])
 
         def switch():
             enabled.set(not enabled.get())
@@ -358,14 +387,13 @@ class App:
         toggle.configure(command=switch)
         update_toggle()
         toggle.grid(row=row + 1, column=1, padx=(5, 0))
-        entry = ttk.Entry(frame, textvariable=variable, state="readonly")
+        entry = ttk.Entry(frame, textvariable=variable, state="readonly", width=12, style="Folder.Settings.TEntry")
         entry.grid(row=row + 1, column=0, sticky="ew", pady=(1, 3))
-        variable.trace_add("write", lambda *_: entry.after_idle(entry.xview_moveto, 1))
-        entry.after_idle(entry.xview_moveto, 1)
+        show_path_end(entry, variable)
         select = ttk.Button(frame, text="选择", width=5, style="Compact.TButton",
                             command=lambda: self.choose_directory(label, variable))
         select.grid(row=row + 1, column=2, padx=5)
-        ttk.Button(frame, text="打开", width=5, style="Compact.TButton",
+        ttk.Button(frame, text="打开", width=5, style="Quiet.TButton",
                    command=lambda: self.open_directory(variable)).grid(row=row + 1, column=3)
         return select
 
@@ -635,7 +663,8 @@ class App:
                 person = person[:6] + "…"
             subtitle = f"{person}  {invoice.state}" if person else invoice.state
             self.tabs.update_row(index, f"{invoice.number} 号\n{subtitle}", price,
-                                 index == self.selection, removable=not self.reading and invoice not in self.word_jobs)
+                                 index == self.selection, removable=not self.reading and invoice not in self.word_jobs,
+                                 state=invoice.state)
         self.batch_count.set(f"共 {len(self.batch)} 张")
         self.summary.set(f"¥{amount_text(total)}")
         progress = f"已读取 {resolved}/{len(self.batch)} 张　排队 {waiting} 张\n" if self.reading else ""
@@ -1109,7 +1138,10 @@ class App:
 
 def main():
     window = tk.Tk()
+    window.withdraw()
+    window.geometry("1060x790")
     App(window)
+    present_window(window)
     window.mainloop()
 
 

@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("非固定资产验收单工具")]
 [assembly: AssemblyDescription("非固定资产验收单工具安装程序")]
-[assembly: AssemblyVersion("1.11.16.0")]
+[assembly: AssemblyVersion("1.11.19.0")]
 
 public static class InvoiceInstaller
 {
@@ -74,7 +74,7 @@ public static class InvoiceInstaller
             using (FileStream output = File.Create(Path.Combine(staging, LaunchName)))
                 executable.CopyTo(output);
             const string settings = "归档设置.json";
-            foreach (string version in new[] { "app-1.11.15", "app-1.11.14", "app-1.11.13", "app-1.11.12", "app-1.11.11", "app-1.11.10", "app-1.11.9", "app-1.11.8", "app-1.11.7", "app-1.11.6", "app-1.11.5", "app-1.11.4", "app-1.11.3", "app-1.11.2", "app-1.11.1", "app-1.11", "app-1.10", "app-1.9", "app-1.8", "app-1.7", "app-1.6", "app-1.5", "app-1.4", "app-1.3", "app-1.2", "app-1.1", "app-1.0" })
+            foreach (string version in new[] { "app-1.11.18", "app-1.11.17", "app-1.11.16", "app-1.11.15", "app-1.11.14", "app-1.11.13", "app-1.11.12", "app-1.11.11", "app-1.11.10", "app-1.11.9", "app-1.11.8", "app-1.11.7", "app-1.11.6", "app-1.11.5", "app-1.11.4", "app-1.11.3", "app-1.11.2", "app-1.11.1", "app-1.11", "app-1.10", "app-1.9", "app-1.8", "app-1.7", "app-1.6", "app-1.5", "app-1.4", "app-1.3", "app-1.2", "app-1.1", "app-1.0" })
             {
                 string previous = Path.Combine(root, version, settings);
                 if (!File.Exists(previous)) continue;
