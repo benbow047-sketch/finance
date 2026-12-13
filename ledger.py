@@ -1,4 +1,5 @@
 from contextlib import closing, contextmanager
+from datetime import datetime
 from decimal import InvalidOperation
 from pathlib import Path
 import sqlite3
@@ -40,13 +41,17 @@ class Ledger:
                 digest TEXT PRIMARY KEY, invoice_key TEXT UNIQUE, number TEXT NOT NULL,
                 day TEXT NOT NULL, project TEXT NOT NULL, person TEXT NOT NULL,
                 reference TEXT NOT NULL, seller TEXT NOT NULL, cents INTEGER,
-                confirmed INTEGER NOT NULL DEFAULT 0, pdf TEXT NOT NULL, word TEXT, owned_pdf TEXT
+                confirmed INTEGER NOT NULL DEFAULT 0, pdf TEXT NOT NULL, word TEXT, owned_pdf TEXT,
+                processed_at TEXT
             )""")
-            if "owned_pdf" not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}
+            for name in ("owned_pdf", "processed_at"):
+                if name in columns:
+                    continue
                 try:
-                    db.execute("ALTER TABLE invoices ADD COLUMN owned_pdf TEXT")
+                    db.execute(f"ALTER TABLE invoices ADD COLUMN {name} TEXT")
                 except sqlite3.OperationalError:
-                    if "owned_pdf" not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
+                    if name not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
                         raise
             yield db
 
@@ -90,10 +95,11 @@ class Ledger:
 
     def confirm(self, digest, day, project, person, reference, seller, cents, pdf, word=None):
         with self.database() as db:
+            processed_at = datetime.now().astimezone().isoformat(timespec="seconds")
             cursor = db.execute("""UPDATE invoices SET day=?, project=?, person=?, reference=?, seller=?,
-                       cents=?, pdf=?, confirmed=1, word=COALESCE(?, word) WHERE digest=?""",
+                       cents=?, pdf=?, confirmed=1, word=COALESCE(?, word), processed_at=? WHERE digest=?""",
                        (day, project, person, reference, seller, cents, str(pdf),
-                        str(word) if word else None, digest))
+                        str(word) if word else None, processed_at, digest))
             if not cursor.rowcount:
                 raise sqlite3.IntegrityError("此发票已从台账移除，请重新导入。")
 

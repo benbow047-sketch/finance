@@ -20,7 +20,7 @@ from archive import (
 from desktop_style import FONT, SURFACE, configure_desktop, fit_canvas_content, present_window
 from forms import CAPACITY, PROJECT_UNIT, STORAGE, acceptance_path, render_single_page, stored_invoice_id
 from inbox_monitor import InboxMonitor
-from invoice import Item, Invoice, ZERO, decimal, invoice_image, money, parse_invoice
+from invoice import Item, Invoice, ZERO, decimal, invoice_images, money, parse_invoice_pages
 from invoice_tabs import BatchInvoice, InvoiceList
 from ledger import Ledger, amount_cents, amount_text, status
 from ledger_view import LedgerWindow
@@ -41,10 +41,7 @@ def recognize(path):
     if ENGINE is None:
         ENGINE = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=2)
     with tempfile.TemporaryDirectory() as temp:
-        image = Path(temp) / "page.png"
-        invoice_image(path, image)
-        raw, _ = ENGINE(str(image))
-        return parse_invoice(raw)
+        return parse_invoice_pages(ENGINE(str(image))[0] for image in invoice_images(path, Path(temp)))
 
 
 def write_word(target, fields, items, invoice_id, replace):
@@ -83,7 +80,7 @@ def show_path_end(entry, variable):
 
 
 class App:
-    def __init__(self, root):
+    def initialize_workflow(self, root, settings, text, flag):
         self.root = root
         self.batch = []
         self.selection = None
@@ -96,7 +93,7 @@ class App:
         self.monitored_digests = set()
         self.monitor_count = 0
         self.form_entries = []
-        self.settings = SETTINGS
+        self.settings = settings
         settings_dir = self.settings.parent
         if settings_dir.parent.name == "非固定资产验收单工具" and settings_dir.name.startswith("app-"):
             settings_dir = settings_dir.parent
@@ -104,35 +101,38 @@ class App:
         self.batch_name = ""
         self.batch_number = ""
         archive, acceptance = load_output_dirs(self.settings)
-        self.archive_dir = tk.StringVar(value=str(archive))
-        self.acceptance_dir = tk.StringVar(value=str(acceptance))
-        self.inbox_dir = tk.StringVar(value=str(load_inbox_dir(self.settings) or ""))
+        self.archive_dir = text(value=str(archive))
+        self.acceptance_dir = text(value=str(acceptance))
+        self.inbox_dir = text(value=str(load_inbox_dir(self.settings) or ""))
         preferences = read_settings(self.settings)
-        self.inbox_recursive = tk.BooleanVar(value=preferences.get("inbox_recursive") is True)
-        self.archive_enabled = tk.BooleanVar(value=preferences.get("archive_enabled") is not False)
-        self.word_enabled = tk.BooleanVar(value=preferences.get("word_enabled") is not False)
+        self.inbox_recursive = flag(value=preferences.get("inbox_recursive") is True)
+        self.archive_enabled = flag(value=preferences.get("archive_enabled") is not False)
+        self.word_enabled = flag(value=preferences.get("word_enabled") is not False)
         removed = preferences.get("removed_funds", [])
         self.removed_funds = set()
         if isinstance(removed, list):
             self.removed_funds.update(name.strip() for name in removed if isinstance(name, str) and name.strip())
         self.fund_history = self.load_fund_history(preferences.get("fund_history"))
-        self.monitor_status = tk.StringVar(value="未启动")
-        self.fund = tk.StringVar()
-        self.person = tk.StringVar()
-        self.invoice_number = tk.StringVar()
-        self.unit = tk.StringVar(value=PROJECT_UNIT)
-        self.storage = tk.StringVar(value=STORAGE)
-        self.seller, self.bought, self.total = (tk.StringVar() for _ in range(3))
-        self.mode = tk.StringVar(value=CATEGORIES[0])
-        self.group = tk.StringVar()
-        self.auto = tk.BooleanVar(value=False)
-        self.status = tk.StringVar(value="输入本次经费来源后，选择要处理的发票。")
-        self.filename = tk.StringVar()
-        self.detail_title = tk.StringVar(value="尚未选择发票")
-        self.summary = tk.StringVar()
-        self.batch_count = tk.StringVar()
-        self.batch_progress = tk.StringVar()
-        self.entries = [[tk.StringVar() for _ in range(3)] for _ in range(CAPACITY)]
+        self.monitor_status = text(value="未启动")
+        self.fund = text()
+        self.person = text()
+        self.invoice_number = text()
+        self.unit = text(value=PROJECT_UNIT)
+        self.storage = text(value=STORAGE)
+        self.seller, self.bought, self.total = (text() for _ in range(3))
+        self.mode = text(value=CATEGORIES[0])
+        self.group = text()
+        self.auto = flag(value=False)
+        self.status = text(value="输入本次经费来源后，选择要处理的发票。")
+        self.filename = text()
+        self.detail_title = text(value="尚未选择发票")
+        self.summary = text()
+        self.batch_count = text()
+        self.batch_progress = text()
+        self.entries = [[text() for _ in range(3)] for _ in range(CAPACITY)]
+
+    def __init__(self, root):
+        self.initialize_workflow(root, SETTINGS, tk.StringVar, tk.BooleanVar)
         root.title("非固定资产验收单")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.iconbitmap(default=str(ROOT / "finance.ico"))
@@ -873,7 +873,14 @@ class App:
         try:
             data = future.result()
             invoice.state = "待核对"
-            invoice.note = "请核对日期、供货单位、含税金额和物资。"
+            if data.page_count == 1:
+                invoice.note = "请核对日期、供货单位、含税金额和物资。"
+            elif not data.gross:
+                invoice.note = "已确认多页属于同一张发票，未读到明确的价税合计，请按原件补填。"
+            elif data.suggestion:
+                invoice.note = f"已读取 {data.page_count} 页，建议合并为{data.suggestion}，请核对整票含税金额。"
+            else:
+                invoice.note = "已读取多页发票的价税合计，请按原件填写明细或选择归并方式。"
         except Exception as error:
             data = Invoice()
             invoice.state = "识别失败"

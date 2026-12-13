@@ -5,26 +5,29 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("非固定资产验收单工具")]
-[assembly: AssemblyDescription("非固定资产验收单工具安装程序")]
-[assembly: AssemblyVersion("1.11.19.0")]
+[assembly: AssemblyTitle("非固定资产验收单工具（网页版）")]
+[assembly: AssemblyDescription("非固定资产验收单工具网页版安装程序")]
+[assembly: AssemblyVersion("1.0.0.0")]
 
 public static class InvoiceInstaller
 {
-    private const string AppName = "非固定资产验收单工具";
+    private const string AppName = "非固定资产验收单工具（网页版）";
+    private const string DataFolder = "非固定资产验收单工具-网页版";
     private const string LaunchName = "InvoiceLauncher.exe";
 
     [STAThread]
     private static void Main()
     {
-        if (MessageBox.Show("将为当前 Windows 用户安装验收单工具，并添加开始菜单快捷方式。",
+        if (MessageBox.Show("将为当前 Windows 用户安装网页版，并添加桌面和开始菜单快捷方式。",
             AppName, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
         try
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string launcher = InstallInto(Assembly.GetExecutingAssembly(), Path.Combine(local, AppName));
+            string launcher = InstallInto(Assembly.GetExecutingAssembly(), Path.Combine(local, DataFolder));
             string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
             CreateShortcut(Path.Combine(programs, AppName + ".lnk"), launcher);
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            CreateShortcut(Path.Combine(desktop, AppName + ".lnk"), launcher);
             if (MessageBox.Show("已安装。现在打开验收单工具吗？", AppName,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                 Process.Start(launcher);
@@ -40,10 +43,9 @@ public static class InvoiceInstaller
         root = Path.GetFullPath(root);
         Directory.CreateDirectory(root);
         Version packageVersion = assembly.GetName().Version;
-        string installed = Path.Combine(root, "app-" + packageVersion.ToString(packageVersion.Build == 0 ? 2 : 3));
+        string installed = Path.Combine(root, "app-" + packageVersion.ToString(3));
         string launcher = Path.Combine(installed, LaunchName);
-        if (File.Exists(launcher) && File.Exists(Path.Combine(installed, "app.py")) &&
-            File.Exists(Path.Combine(installed, "archive.py")))
+        if (HasApplicationFiles(installed))
             return launcher;
 
         string staging = Path.GetFullPath(Path.Combine(root, ".install-" + Guid.NewGuid().ToString("N")));
@@ -66,21 +68,8 @@ public static class InvoiceInstaller
                     entry.ExtractToFile(target);
                 }
             }
-            if (!File.Exists(Path.Combine(staging, "archive.py")) ||
-                !File.Exists(Path.Combine(staging, "runtime", "pythonw.exe")) ||
-                !File.Exists(Path.Combine(staging, "ocr-deps", "pypdfium2_raw", "pdfium.dll")))
+            if (!HasApplicationFiles(staging))
                 throw new IOException("安装包缺少必要文件。");
-            using (Stream executable = assembly.GetManifestResourceStream(LaunchName))
-            using (FileStream output = File.Create(Path.Combine(staging, LaunchName)))
-                executable.CopyTo(output);
-            const string settings = "归档设置.json";
-            foreach (string version in new[] { "app-1.11.18", "app-1.11.17", "app-1.11.16", "app-1.11.15", "app-1.11.14", "app-1.11.13", "app-1.11.12", "app-1.11.11", "app-1.11.10", "app-1.11.9", "app-1.11.8", "app-1.11.7", "app-1.11.6", "app-1.11.5", "app-1.11.4", "app-1.11.3", "app-1.11.2", "app-1.11.1", "app-1.11", "app-1.10", "app-1.9", "app-1.8", "app-1.7", "app-1.6", "app-1.5", "app-1.4", "app-1.3", "app-1.2", "app-1.1", "app-1.0" })
-            {
-                string previous = Path.Combine(root, version, settings);
-                if (!File.Exists(previous)) continue;
-                File.Copy(previous, Path.Combine(staging, settings));
-                break;
-            }
             Directory.Move(staging, installed);
             return launcher;
         }
@@ -89,6 +78,16 @@ public static class InvoiceInstaller
             if (Directory.Exists(staging) && Path.GetDirectoryName(staging) == root)
                 Directory.Delete(staging, true);
         }
+    }
+
+    private static bool HasApplicationFiles(string folder)
+    {
+        return File.Exists(Path.Combine(folder, LaunchName)) &&
+            File.Exists(Path.Combine(folder, "web_app.py")) &&
+            File.Exists(Path.Combine(folder, "web.html")) &&
+            File.Exists(Path.Combine(folder, "web.js")) &&
+            File.Exists(Path.Combine(folder, "runtime", "pythonw.exe")) &&
+            File.Exists(Path.Combine(folder, "ocr-deps", "pypdfium2_raw", "pdfium.dll"));
     }
 
     private static void CreateShortcut(string link, string launcher)

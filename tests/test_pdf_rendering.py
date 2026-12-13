@@ -6,7 +6,7 @@ import unittest
 from PIL import Image
 from pypdfium2 import PdfDocument
 
-from invoice import invoice_image
+from invoice import invoice_images
 
 
 class PdfRenderingTests(unittest.TestCase):
@@ -21,19 +21,20 @@ class PdfRenderingTests(unittest.TestCase):
     def test_renders_pdf_in_process(self):
         with TemporaryDirectory() as directory:
             document = self.make_pdf(directory, 1)
-            output = Path(directory) / "page.png"
-            invoice_image(document, output)
-            with Image.open(output) as image:
+            images = invoice_images(document, Path(directory))
+            self.assertEqual(len(images), 1)
+            with Image.open(images[0]) as image:
                 self.assertEqual(image.width, 2200)
                 self.assertGreater(image.height, 1000)
 
-    def test_rejects_multiple_pages_before_rendering(self):
+    def test_renders_multiple_pages_in_order(self):
         with TemporaryDirectory() as directory:
             document = self.make_pdf(directory, 2)
-            output = Path(directory) / "page.png"
-            with self.assertRaisesRegex(ValueError, "多页"):
-                invoice_image(document, output)
-            self.assertFalse(output.exists())
+            images = invoice_images(document, Path(directory))
+            self.assertEqual([image.name for image in images], ["page-1.png", "page-2.png"])
+            for output in images:
+                with Image.open(output) as image:
+                    self.assertEqual(image.width, 2200)
 
 
 if __name__ == "__main__":

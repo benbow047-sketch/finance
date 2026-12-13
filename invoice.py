@@ -41,6 +41,7 @@ class Invoice:
     suggestion: str = ""
     number: str = ""
     key: str | None = None
+    page_count: int = 1
 
 
 @dataclass
@@ -66,20 +67,25 @@ def text_boxes(results):
     return boxes
 
 
-def invoice_image(path, filename):
+def invoice_images(path, directory):
     from pypdfium2 import PdfDocument, PdfiumError
 
     try:
+        images = []
         with PDFIUM_LOCK, closing(PdfDocument(path)) as document:
-            if len(document) != 1:
-                raise ValueError("此 PDF 含多页，请按发票拆为单页，或核对原件后补录。")
-            with closing(document[0]) as page:
-                scale = 2200 / max(page.get_size())
-                with closing(page.render(scale=scale)) as bitmap:
-                    with bitmap.to_pil() as image:
-                        image.save(filename)
+            for index in range(len(document)):
+                target = directory / f"page-{index + 1}.png"
+                with closing(document[index]) as page:
+                    scale = 2200 / max(page.get_size())
+                    with closing(page.render(scale=scale)) as bitmap:
+                        with bitmap.to_pil() as image:
+                            image.save(target)
+                images.append(target)
     except PdfiumError as error:
         raise ValueError("无法读取此 PDF，请检查文件是否损坏或加密。") from error
+    if not images:
+        raise ValueError("PDF 中没有可读取的页面。")
+    return images
 
 
 def parse_items(boxes, header, floor):
@@ -160,8 +166,23 @@ def parse_items(boxes, header, floor):
     return items
 
 
+def gross_on_total_row(boxes, label):
+    candidates = sorted(
+        (box for box in boxes if abs(box.y - label.y) <= max(5, label.height * .7)
+         and (box is label or box.x >= label.x)),
+        key=lambda box: box.right, reverse=True)
+    for box in candidates:
+        match = re.search(MONEY, box.text)
+        if match:
+            return f"{decimal(match[0]):.2f}"
+    return ""
+
+
 def parse_invoice(results):
-    boxes = text_boxes(results)
+    return parse_invoice_boxes(text_boxes(results))
+
+
+def parse_invoice_boxes(boxes):
     out = Invoice()
     all_text = "\n".join(box.text for box in boxes)
     number = re.search(r"发票号[码碼][:：]?(\d{20}|\d{8})(?!\d)", all_text)
@@ -193,14 +214,7 @@ def parse_invoice(results):
 
     total_labels = [b for b in boxes if "价税合计" in b.text or "小写" in b.text]
     for row in reversed(total_labels):
-        candidates = sorted(
-            [b for b in boxes if abs(b.y - row.y) <= max(5, row.height * .7) and
-             (b is row or b.x >= row.x)], key=lambda b: b.right, reverse=True)
-        for box in candidates:
-            match = re.search(MONEY, box.text)
-            if match:
-                out.gross = f"{decimal(match[0]):.2f}"
-                break
+        out.gross = gross_on_total_row(boxes, row)
         if out.gross:
             break
 
@@ -224,3 +238,84 @@ def parse_invoice(results):
                 out.suggestion = category
                 break
     return out
+
+
+ITEM_PREFIX = re.compile(r"^\*([^*]+)\*(.+)")
+FREIGHT = re.compile(r"(?:配送|快递|运输|物流)费|运费")
+PAGED_GROUPS = (
+    (re.compile(r"电子元件|电子器件|微电子组件|半导体|电阻|电容|电感|芯片|二极管|三极管"
+                r"|连接器|晶振|集成电路|电路板|光耦|稳压器|场效应管|浪涌保护器"), "电子元件"),
+    (re.compile(r"机械零件|机械配件|螺[丝栓钉母]|垫[片圈]|轴承|齿轮|铰链|轴套|弹簧|联轴器|紧固件"), "机械零件"),
+)
+
+
+def paged_item_names(boxes):
+    heading = next((box for box in boxes if box.text == "项目名称"), None)
+    amount = next((box for box in boxes if box.text == "金额" or box.text.startswith("金额税率")), None)
+    tax = next((box for box in boxes if box.text == "税额"), None)
+    spec = next((box for box in boxes if box.text == "规格型号"), None)
+    quantity = next((box for box in boxes if box.text == "数量"), None)
+    if not (heading and amount and tax and (spec or quantity)):
+        return None
+    boundary = (heading.right + spec.x) / 2 if spec else quantity.x * .62
+    floor = min((box.y for box in boxes if "价税合计" in box.text or
+                 (box.x < boundary and box.text in {"小", "合", "小计", "合计"})), default=float("inf"))
+    details = [box for box in boxes if heading.y + heading.height * .45 < box.y < floor]
+    names = [box for box in details if box.x < boundary and re.search(r"[\u3400-\u9fff]", box.text)]
+    item_names = [box.text for box in names if ITEM_PREFIX.match(box.text)]
+    amount_right = (amount.right if amount.text == "金额"
+                    else amount.x + (amount.right - amount.x) * 2 / len(amount.text))
+    tolerance = (tax.x - amount.x) * .30
+    prices = [box for box in details if re.fullmatch(LINE_MONEY, box.text)
+              and abs(box.right - amount_right) < tolerance]
+    for price in prices:
+        aligned = [box for box in names if abs(box.y - price.y) <= max(5, price.height * .55)]
+        if not aligned:
+            return None
+        if not any(ITEM_PREFIX.match(box.text) for box in aligned):
+            item_names.append(min(aligned, key=lambda box: box.x).text)
+    return item_names
+
+
+def paged_suggestion(page_boxes):
+    names = []
+    for boxes in page_boxes:
+        page_names = paged_item_names(boxes)
+        if page_names is None:
+            return ""
+        for text in page_names:
+            prefix = ITEM_PREFIX.match(text)
+            name = prefix[2] if prefix else text
+            if not FREIGHT.fullmatch(name):
+                names.append(text)
+    if len(names) >= 3:
+        return next((category for pattern, category in PAGED_GROUPS
+                     if all(pattern.search(name) for name in names)), "")
+    return ""
+
+
+def parse_invoice_pages(results):
+    page_boxes = [text_boxes(raw) for raw in results]
+    first, *rest = [parse_invoice_boxes(boxes) for boxes in page_boxes]
+    if not rest:
+        return first
+    pages = [first, *rest]
+    keys = {page.key for page in pages if page.key}
+    if len(keys) > 1:
+        raise ValueError("此 PDF 中有不同票号，请按发票拆开后再导入。")
+    if len(keys) != 1 or any(not page.key for page in pages):
+        raise ValueError("未能确认所有页面属于同一张发票，请核对原件后补录。")
+    dates = {page.date for page in pages if page.date}
+    sellers = {page.seller for page in pages if page.seller}
+    if len(dates) > 1 or len(sellers) > 1:
+        raise ValueError("多页发票的开票日期或供货单位识别结果不一致，请核对原件。")
+    totals = {amount for boxes in page_boxes for label in boxes if label.text.startswith("价税合计")
+              if (amount := gross_on_total_row(boxes, label))}
+    if len(totals) > 1:
+        raise ValueError("多页发票出现不同的价税合计，请核对原件。")
+    gross = next(iter(totals), "")
+    suggestion = paged_suggestion(page_boxes) if gross and decimal(gross) > ZERO else ""
+    items = (Item(suggestion, Decimal(1), decimal(gross)),) if suggestion else ()
+    return Invoice(date=next(iter(dates), ""), seller=next(iter(sellers), ""), gross=gross,
+                   items=items, suggestion=suggestion, number=first.number, key=first.key,
+                   page_count=len(pages))

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Python,
-    [string]$DependencyDirectory
+    [string]$DependencyDirectory,
+    [Parameter(Mandatory=$true)][string]$VCRuntimeDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,16 +15,15 @@ if (-not $DependencyDirectory) {
 }
 $DependencyDirectory = (Resolve-Path -LiteralPath $DependencyDirectory).Path
 
-$zip = Join-Path $output 'finance-portable-x64.zip'
-& $Python (Join-Path $PSScriptRoot 'package.py') --dependencies $DependencyDirectory --output $zip
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $icon = Join-Path $PSScriptRoot 'finance.ico'
 $launcher = Join-Path $output 'InvoiceLauncher.exe'
-$setup = Join-Path $output 'finance-setup-x64.exe'
+$zip = Join-Path $output 'finance-web-portable-1.0.0-x64.zip'
+$setup = Join-Path $output 'finance-web-setup-1.0.0-x64.exe'
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'InvoiceLauncher.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll "/win32icon:$icon" "/out:$setup" "/resource:$zip,InvoiceApp.zip" "/resource:$launcher,InvoiceLauncher.exe" (Join-Path $PSScriptRoot 'InvoiceInstaller.cs')
+& $Python (Join-Path $PSScriptRoot 'package.py') --dependencies $DependencyDirectory --vc-runtime $VCRuntimeDirectory --launcher $launcher --output $zip
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll "/win32icon:$icon" "/out:$setup" "/resource:$zip,InvoiceApp.zip" (Join-Path $PSScriptRoot 'InvoiceInstaller.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Get-Item -LiteralPath $zip,$setup | Select-Object Name,Length

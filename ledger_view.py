@@ -1,7 +1,7 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import csv
-from datetime import date
+from datetime import date, datetime
 from io import StringIO
 import os
 from pathlib import Path
@@ -35,7 +35,7 @@ def totals(rows):
     return confirmed, pending, missing
 
 
-def export_workbook(path, rows):
+def export_workbook(path, rows, *, include_processed_at=False):
     from xlsxwriter import Workbook
 
     with Workbook(path, {"strings_to_formulas": False, "strings_to_urls": False}) as book:
@@ -47,15 +47,20 @@ def export_workbook(path, rows):
         regular = book.add_format({"font_name": "Microsoft YaHei"})
         dates = book.add_format({"num_format": "yyyy-mm-dd", "font_name": "Microsoft YaHei"})
         detail.write(1, 0, "发票明细", title)
-        detail.write_row(3, 0, ["开票日期", "经费来源", "报销人", "编号", "发票号码", "供货单位",
-                               "含税金额（元）", "状态", "归档 PDF", "验收单"], header)
+        columns = ["开票日期", "经费来源", "报销人", "编号", "发票号码", "供货单位",
+                   "含税金额（元）", "状态", "归档 PDF", "验收单"]
+        if include_processed_at:
+            columns.append("处理时间")
+            detail.set_column("K:K", 23, regular)
+            timestamps = book.add_format({"num_format": "yyyy-mm-dd hh:mm:ss", "font_name": "Microsoft YaHei"})
+        detail.write_row(3, 0, columns, header)
         detail.set_column("A:B", 19, regular)
         detail.set_column("C:D", 14, regular)
         detail.set_column("E:F", 30, regular)
         detail.set_column("G:H", 19, regular)
         detail.set_column("I:J", 43, regular)
         detail.freeze_panes(4, 0)
-        detail.autofilter(3, 0, 3 + len(rows), 9)
+        detail.autofilter(3, 0, 3 + len(rows), len(columns) - 1)
         projects = defaultdict(list)
         for r, row in enumerate(rows, 4):
             if row["day"]:
@@ -66,6 +71,8 @@ def export_workbook(path, rows):
                 detail.write_number(r, 6, row["cents"] / 100, currency)
             detail.write_row(r, 7, [status(row), Path(row["pdf"]).name,
                                    Path(row["word"]).name if row["word"] else ""])
+            if include_processed_at and row["processed_at"]:
+                detail.write_datetime(r, 10, datetime.fromisoformat(row["processed_at"]).replace(tzinfo=None), timestamps)
             projects[row["project"]].append(row)
 
         summary.write(1, 0, "发票金额汇总", title)
