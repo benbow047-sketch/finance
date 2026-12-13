@@ -95,6 +95,7 @@ public static class InvoiceInstaller
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         dynamic shortcut = shell.CreateShortcut(link);
         shortcut.TargetPath = launcher;
+        shortcut.Arguments = String.Empty;
         shortcut.WorkingDirectory = Path.GetDirectoryName(launcher);
         shortcut.IconLocation = launcher + ",0";
         shortcut.Description = "上传发票并生成非固定资产验收单";
