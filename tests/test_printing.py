@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from archive import read_settings, save_output_dirs, save_print_printer
-from printing import print_batch, print_layout
+from printing import print_batch, print_layout, submit_print_jobs
 
 
 class PrintingTests(unittest.TestCase):
@@ -39,9 +39,9 @@ class PrintingTests(unittest.TestCase):
             with patch("printing.default_printer", return_value="Test printer") as printer, patch(
                 "printing.print_pdf", side_effect=[None, OSError("打印机错误"), None]
             ) as submit:
-                successful, failed = print_batch([("一号", first), ("缺少", ""), ("二号", second),
-                                                  ("三号", third)], "pdf")
-            self.assertEqual(successful, 2)
+                successful, failed = submit_print_jobs([("一号", first), ("缺少", ""), ("二号", second),
+                                                         ("三号", third)], "pdf")
+            self.assertEqual(successful, [0, 3])
             self.assertEqual(failed, ["缺少：找不到对应文件。", "二号：打印机错误"])
             printer.assert_called_once()
             self.assertEqual([call.args for call in submit.call_args_list],

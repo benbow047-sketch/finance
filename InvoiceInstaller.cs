@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("非固定资产验收单工具（网页版）")]
 [assembly: AssemblyDescription("非固定资产验收单工具网页版安装程序")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
 
 public static class InvoiceInstaller
 {
@@ -86,18 +86,20 @@ public static class InvoiceInstaller
             File.Exists(Path.Combine(folder, "web_app.py")) &&
             File.Exists(Path.Combine(folder, "web.html")) &&
             File.Exists(Path.Combine(folder, "web.js")) &&
+            File.Exists(Path.Combine(folder, "finance.ico")) &&
             File.Exists(Path.Combine(folder, "runtime", "pythonw.exe")) &&
             File.Exists(Path.Combine(folder, "ocr-deps", "pypdfium2_raw", "pdfium.dll"));
     }
 
     private static void CreateShortcut(string link, string launcher)
     {
+        string directory = Path.GetDirectoryName(launcher);
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         dynamic shortcut = shell.CreateShortcut(link);
         shortcut.TargetPath = launcher;
         shortcut.Arguments = String.Empty;
-        shortcut.WorkingDirectory = Path.GetDirectoryName(launcher);
-        shortcut.IconLocation = launcher + ",0";
+        shortcut.WorkingDirectory = directory;
+        shortcut.IconLocation = Path.Combine(directory, "finance.ico") + ",0";
         shortcut.Description = "上传发票并生成非固定资产验收单";
         shortcut.Save();
     }

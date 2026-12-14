@@ -4,6 +4,7 @@ from itertools import count
 import json
 import os
 import re
+from shutil import copy2
 import tempfile
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from invoice import ZERO, decimal, money
 
 PERSON = r"[\u3400-\u9fff·]{2,8}"
 AMOUNT = r"\d+(?:\.\d{1,2})?"
+AMOUNT_FIRST = re.compile(r"\d+\.\d{2}_(?P<person>[^_]{1,40})_(?P<number>.+?)(?: \(\d+\))?")
 NUMBER_FIRST = re.compile(rf"(?P<number>.+)_(?P<person>[^_]{{1,40}})_{AMOUNT}(?: \(\d+\))?")
 NAME_FIRST = re.compile(rf"(?P<person>[^_]{{1,40}})\s*_\s*{AMOUNT}(?: \(\d+\))?(?:_(?P<number>.+))?")
 INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -19,7 +21,7 @@ INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 def invoice_filename_fields(path):
     stem = path.stem.strip()
-    for pattern in (NUMBER_FIRST, NAME_FIRST):
+    for pattern in (AMOUNT_FIRST, NUMBER_FIRST, NAME_FIRST):
         match = pattern.fullmatch(stem)
         if match and valid_filename_person(match["person"]):
             return match["person"].strip(), (match["number"] or "").strip()
@@ -57,11 +59,52 @@ def invoice_stem(person, amount, number):
     total = decimal(amount)
     if total <= ZERO or money(total) != total:
         raise ValueError("请填写大于零且精确到分的发票价税合计。")
-    return f"{number}_{person}_{total:.2f}"
+    return f"{total:.2f}_{person}_{number}"
 
 
 def rename_invoice(path, person, amount, number):
     return move_pdf(path, path.parent, invoice_stem(person, amount, number))
+
+
+def copy_reimbursement_files(pairs, destination):
+    destination = destination.resolve()
+    if not destination.is_dir():
+        raise ValueError("请选择一个存在的打包文件夹。")
+    for pair in pairs:
+        for source in pair:
+            if not source.is_file():
+                raise FileNotFoundError(f"找不到材料文件：{source}")
+
+    copied = []
+    with tempfile.TemporaryDirectory(dir=destination, prefix=".打包-") as staging:
+        drafts = []
+        for index, (pdf, word) in enumerate(pairs):
+            if (pdf.stem == word.stem and pdf.parent.resolve() == destination
+                    and word.parent.resolve() == destination):
+                continue
+            draft_pdf = Path(staging) / f"{index}.pdf"
+            draft_word = Path(staging) / f"{index}.docx"
+            copy2(pdf, draft_pdf)
+            copy2(word, draft_word)
+            drafts.append((pdf.stem, draft_pdf, draft_word))
+        try:
+            for stem, draft_pdf, draft_word in drafts:
+                for sequence in count(1):
+                    name = stem if sequence == 1 else f"{stem} ({sequence})"
+                    pdf_target = destination / f"{name}.pdf"
+                    word_target = destination / f"{name}.docx"
+                    if pdf_target.exists() or word_target.exists():
+                        continue
+                    draft_pdf.rename(pdf_target)
+                    copied.append(pdf_target)
+                    draft_word.rename(word_target)
+                    copied.append(word_target)
+                    break
+        except OSError:
+            for target in copied:
+                target.unlink(missing_ok=True)
+            raise
+    return len(copied)
 
 
 def known_folder(folder_id, fallback):

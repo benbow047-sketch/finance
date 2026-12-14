@@ -30,10 +30,10 @@ for dependency_directory in (ROOT / "ocr-deps", ROOT.parent / "ocr-deps"):
         break
 
 import app
-from archive import read_settings, save_output_dirs, save_print_printer, write_settings
+from archive import copy_reimbursement_files, read_settings, save_output_dirs, save_print_printer, write_settings
 from ledger import amount_cents, amount_text, status
-from ledger_view import SYSTEM_PRINTER, export_workbook, ledger_values, totals
-from printing import print_batch, printer_names
+from ledger_view import SYSTEM_PRINTER, export_workbook, totals
+from printing import printer_names, submit_print_jobs
 
 DATA = Path(os.environ["LOCALAPPDATA"]) / "非固定资产验收单工具-网页版"
 SETTINGS_KEYS = {
@@ -112,6 +112,8 @@ class BrowserWorkflow(app.App):
         self.question = None
         self.confirmed = ""
         self.print_job = None
+        self.print_revision = 0
+        self.packaging = set()
         self.pickers = 0
         self.print_executor = ThreadPoolExecutor(max_workers=1)
         self.presence = TabPresence(loop, self.finish_when_last_tab_closes)
@@ -180,6 +182,7 @@ class BrowserWorkflow(app.App):
             "rows": rows, "count": len(self.batch), "total": self.summary.get(), "progress": self.batch_progress.get(),
             "clearable": bool(self.batch and not self.reading and not self.word_jobs),
             "note": self.status.get(), "notices": self.notices, "capacity": app.CAPACITY,
+            "printRevision": self.print_revision,
             "draft": {"person": self.person.get(), "reference": self.invoice_number.get()},
             "detail": None if current is None else {
                 "number": current.number, "state": current.state, "editable": current.editable,
@@ -254,7 +257,7 @@ class BrowserWorkflow(app.App):
         minimum, maximum = parse_amount("minimum"), parse_amount("maximum")
         if minimum is not None and maximum is not None and minimum > maximum:
             raise ValueError("最低金额须小于或等于最高金额。")
-        rows = self.ledger.rows()
+        rows = self.ledger.rows(issued_only=True)
         project, state = filters.get("project", ""), filters.get("state", "")
         keywords = filters.get("keyword", "").casefold().split()
         selected = []
@@ -270,10 +273,7 @@ class BrowserWorkflow(app.App):
                 continue
             if project and row["project"] != project:
                 continue
-            if state == "已处理":
-                if status(row) not in {"已核对", "已出单"}:
-                    continue
-            elif state and status(row) != state:
+            if state and state not in {"已处理", "已出单"}:
                 continue
             if keywords:
                 content = " ".join(row[key] for key in ("project", "person", "reference", "number", "seller")).casefold()
@@ -288,13 +288,65 @@ class BrowserWorkflow(app.App):
         rows, visible = self.ledger_rows(filters)
         confirmed, pending, missing = totals(visible)
         settings = read_settings(self.settings)
+        current_numbers = {}
+        for invoice in self.batch:
+            primary = invoice.duplicate_of or invoice
+            if primary.ledger_digest:
+                current_numbers.setdefault(primary.ledger_digest, []).append(invoice.number)
         return {"projects": sorted({r["project"] for r in rows if r["project"]}),
-                "rows": [{"id": r["digest"], "cells": (*ledger_values(r), (r["processed_at"] or "")[:19].replace("T", " ")),
-                          "pdf": bool(r["pdf"]),
-                          "word": bool(r["word"])} for r in visible],
+                "rows": [self.ledger_record(row, current_numbers.get(row["digest"])) for row in visible],
                 "totals": [amount_text(confirmed + pending), amount_text(confirmed), amount_text(pending), len(visible)],
                 "missing": missing, "printer": settings.get("print_printer") or SYSTEM_PRINTER,
                 "printing": self.print_job is not None}
+
+    @staticmethod
+    def ledger_record(row, current_numbers):
+        numbers = current_numbers or ([row["batch_number"]] if row["batch_number"] is not None else [])
+        pdf_print, word_print = row["pdf_printed_at"], row["word_printed_at"]
+        return {
+            "id": row["digest"], "pdf": bool(row["pdf"]), "word": bool(row["word"]),
+            "printedAt": [pdf_print, word_print],
+            "cells": (
+                "、".join(f"{number} 号" for number in numbers), amount_text(row["cents"]),
+                "已提交" if pdf_print else "未记录",
+                "已提交" if word_print else ("未记录" if row["word"] else "无验收单"),
+                row["day"], row["project"], row["person"], row["reference"], row["number"], row["seller"],
+                status(row), (row["processed_at"] or "")[:19].replace("T", " "),
+            ),
+        }
+
+    def selected_ledger_rows(self, ids):
+        rows = [row for row in self.ledger.rows(issued_only=True) if row["digest"] in ids]
+        if not rows:
+            raise ValueError("请选中至少一条已出单的台账记录。")
+        return rows
+
+    async def package_ledger(self, data):
+        if self.packaging:
+            raise ValueError("正在打包上一批材料。")
+        ids = set(data.get("ids", ()))
+        chosen = self.selected_ledger_rows(ids)
+        if len(chosen) != len(ids):
+            raise ValueError("部分所选台账记录已变化，请刷新后重新选择。")
+        directory = Path(data["path"])
+        if not directory.is_absolute():
+            raise ValueError("请选择打包文件夹。")
+        for row in chosen:
+            for column, suffix, label in (("pdf", ".pdf", "发票 PDF"), ("word", ".docx", "验收单 Word")):
+                if not row[column] or Path(row[column]).suffix.lower() != suffix:
+                    raise ValueError(f"记录 {row['number'] or row['reference'] or row['day']} 缺少{label}。")
+        pairs = [(Path(row["pdf"]), Path(row["word"])) for row in chosen]
+
+        self.packaging = ids
+        try:
+            copied = await asyncio.to_thread(copy_reimbursement_files, pairs, directory)
+        finally:
+            self.packaging.clear()
+        try:
+            os.startfile(directory, "explore")
+        except OSError:
+            pass
+        return {"invoices": len(chosen), "copied": copied, "path": str(directory)}
 
     def ledger_action(self, action, data):
         column = data.get("column")
@@ -313,10 +365,7 @@ class BrowserWorkflow(app.App):
                 raise ValueError("请选择 Windows 已配置的打印机。")
             save_print_printer(self.settings, None if selected == SYSTEM_PRINTER else selected)
             return None
-        ids = set(data.get("ids", ()))
-        chosen = [row for row in self.ledger.rows() if row["digest"] in ids]
-        if not chosen:
-            raise ValueError("请选中至少一条台账记录。")
+        chosen = self.selected_ledger_rows(set(data.get("ids", ())))
         if action == "ledger_open" and column in {"pdf", "word"}:
             self.open_file(chosen[0][column])
         elif action == "ledger_print" and column in {"pdf", "word"}:
@@ -324,9 +373,12 @@ class BrowserWorkflow(app.App):
                 raise ValueError("正在提交上一批打印任务。")
             printer = read_settings(self.settings).get("print_printer")
             records = [(row["number"] or f"选中记录 {index}", row[column]) for index, row in enumerate(chosen, 1)]
-            self.print_job = self.print_executor.submit(print_batch, records, column, printer=printer)
-            self.root.after(100, self.finish_print)
+            self.print_job = self.print_executor.submit(submit_print_jobs, records, column, printer=printer)
+            self.root.after(100, self.finish_print, column, [row["digest"] for row in chosen])
         elif action == "ledger_remove":
+            ids = {row["digest"] for row in chosen}
+            if ids & self.packaging:
+                raise ValueError("请等所选材料打包后再移除。")
             if ids & self.word_jobs_digests():
                 raise ValueError("请等所选发票生成验收单后再移除。")
             clean = data.get("clean") is True
@@ -345,20 +397,27 @@ class BrowserWorkflow(app.App):
             raise ValueError("未知的台账操作。")
         return None
 
-    def finish_print(self):
+    def finish_print(self, column, digests):
         if not self.print_job.done():
-            self.root.after(100, self.finish_print)
+            self.root.after(100, self.finish_print, column, digests)
             return
         job, self.print_job = self.print_job, None
         try:
             submitted, failed = job.result()
-            self.showinfo("打印提交结果", f"已提交 {submitted} 份，未提交 {len(failed)} 份。"
+            if submitted:
+                try:
+                    self.ledger.record_print_submissions(column, [digests[index] for index in submitted])
+                except (OSError, sqlite3.Error) as error:
+                    self.showwarning("无法记录打印状态", f"已提交 {len(submitted)} 份，台账状态保存失败。{error}")
+                    return
+                self.print_revision += 1
+            self.showinfo("打印提交结果", f"已提交 {len(submitted)} 份，未提交 {len(failed)} 份。"
                           + ("\n" + "\n".join(failed[:8]) if failed else ""))
         except Exception as error:
             self.showwarning("打印失败", str(error))
 
     def busy(self):
-        return bool(self.word_jobs or self.reading or self.print_job or self.pickers)
+        return bool(self.word_jobs or self.reading or self.print_job or self.pickers or self.packaging)
 
     def finish_when_last_tab_closes(self):
         if self.monitor is not None:
@@ -484,6 +543,7 @@ try {
   } else {
     $dialog = New-Object Windows.Forms.FolderBrowserDialog
     $dialog.Description = '选择用于网页版的目录'
+    $dialog.ShowNewFolderButton = $true
     if ($data.path -and (Test-Path -LiteralPath $data.path -PathType Container)) { $dialog.SelectedPath = $data.path }
     if ($dialog.ShowDialog($window) -eq 'OK') { ConvertTo-Json -Compress -InputObject @($dialog.SelectedPath) }
   }
@@ -512,6 +572,8 @@ class LocalServer(ThreadingHTTPServer):
         self.url = f"http://{self.host}"
 
     async def dispatch(self, action, data):
+        if action == "ledger_package":
+            return await self.workflow.package_ledger(data)
         return self.workflow.run_action(action, data)
 
     async def note_picker(self, change):

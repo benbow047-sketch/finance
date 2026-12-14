@@ -59,7 +59,7 @@ class WordQueueTests(unittest.TestCase):
                     ui.unit.set("贰号使用单位")
                     ui.export()
                     self.assertEqual([path.name for path in ui.word_jobs.values()],
-                                     ["126_张三_12.05.docx", "126_张三_12.05 (2).docx"])
+                                     ["12.05_张三_126.docx", "12.05_张三_126 (2).docx"])
                     release.set()
                     self.wait_for(root, lambda: not ui.word_jobs)
 

@@ -42,20 +42,22 @@ class Ledger:
                 day TEXT NOT NULL, project TEXT NOT NULL, person TEXT NOT NULL,
                 reference TEXT NOT NULL, seller TEXT NOT NULL, cents INTEGER,
                 confirmed INTEGER NOT NULL DEFAULT 0, pdf TEXT NOT NULL, word TEXT, owned_pdf TEXT,
-                processed_at TEXT
+                processed_at TEXT, batch_number INTEGER, pdf_printed_at TEXT, word_printed_at TEXT
             )""")
             columns = {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}
-            for name in ("owned_pdf", "processed_at"):
+            for name, kind in (("owned_pdf", "TEXT"), ("processed_at", "TEXT"), ("batch_number", "INTEGER"),
+                               ("pdf_printed_at", "TEXT"), ("word_printed_at", "TEXT")):
                 if name in columns:
                     continue
                 try:
-                    db.execute(f"ALTER TABLE invoices ADD COLUMN {name} TEXT")
+                    db.execute(f"ALTER TABLE invoices ADD COLUMN {name} {kind}")
                 except sqlite3.OperationalError:
                     if name not in {column["name"] for column in db.execute("PRAGMA table_info(invoices)")}:
                         raise
             yield db
 
-    def register(self, digest, data, project, person, reference, pdf, *, keep_existing_pdf=False, owned_pdf=None):
+    def register(self, digest, data, project, person, reference, pdf, *,
+                 keep_existing_pdf=False, owned_pdf=None, batch_number=None):
         with self.database() as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
@@ -63,14 +65,17 @@ class Ledger:
                 (data.key, digest),
             ).fetchone()
             if existing:
+                if batch_number is not None:
+                    existing = db.execute("UPDATE invoices SET batch_number=? WHERE digest=? RETURNING *",
+                                          (batch_number, existing["digest"])).fetchone()
                 return existing, True
             previous = db.execute("SELECT pdf FROM invoices WHERE digest = ?", (digest,)).fetchone()
             if keep_existing_pdf and previous and Path(previous["pdf"]).is_file():
                 pdf = previous["pdf"]
             db.execute(
                 """INSERT INTO invoices(digest, invoice_key, number, day, project, person,
-                       reference, seller, cents, pdf, owned_pdf)
-                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       reference, seller, cents, pdf, owned_pdf, batch_number)
+                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(digest) DO UPDATE SET
                      invoice_key = COALESCE(invoices.invoice_key, excluded.invoice_key),
                      number = COALESCE(NULLIF(invoices.number, ''), excluded.number),
@@ -78,11 +83,19 @@ class Ledger:
                      seller = CASE WHEN invoices.confirmed = 0 AND excluded.seller <> '' THEN excluded.seller ELSE invoices.seller END,
                      cents = CASE WHEN invoices.confirmed = 0 THEN COALESCE(excluded.cents, invoices.cents) ELSE invoices.cents END,
                      pdf = excluded.pdf,
-                     owned_pdf = COALESCE(excluded.owned_pdf, invoices.owned_pdf)""",
+                     owned_pdf = COALESCE(excluded.owned_pdf, invoices.owned_pdf),
+                     batch_number = COALESCE(excluded.batch_number, invoices.batch_number)""",
                 (digest, data.key, data.number, data.date, project, person, reference,
-                 data.seller, amount_cents(data.gross), str(pdf), str(owned_pdf) if owned_pdf else None),
+                 data.seller, amount_cents(data.gross), str(pdf), str(owned_pdf) if owned_pdf else None, batch_number),
             )
             return db.execute("SELECT * FROM invoices WHERE digest = ?", (digest,)).fetchone(), previous is not None
+
+    def record_print_submissions(self, column, digests):
+        field = {"pdf": "pdf_printed_at", "word": "word_printed_at"}[column]
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self.database() as db:
+            db.executemany(f"UPDATE invoices SET {field}=? WHERE digest=?",
+                           ((timestamp, digest) for digest in digests))
 
     def update_pdf(self, digest, pdf, owned_pdf=None):
         with self.database() as db:
@@ -145,9 +158,10 @@ class Ledger:
                 removed.add(digest)
         return removed, deleted, preserved, failures
 
-    def rows(self):
+    def rows(self, *, issued_only=False):
+        issued_filter = "WHERE word IS NOT NULL AND word <> ''" if issued_only else ""
         with self.database() as db:
-            return db.execute("SELECT * FROM invoices ORDER BY day DESC, rowid DESC").fetchall()
+            return db.execute(f"SELECT * FROM invoices {issued_filter} ORDER BY day DESC, rowid DESC").fetchall()
 
     def recent_projects(self, limit):
         with self.database() as db:

@@ -708,6 +708,7 @@ class App:
             primary.pdf, primary.word = invoice.pdf, invoice.word
             primary.archived = invoice.archived
             primary.owned_pdf = invoice.owned_pdf
+            primary.ledger_digest = invoice.ledger_digest
             primary.state, primary.note, primary.countable = invoice.state, invoice.note, invoice.countable
             if invoice.state in {"已核对", "已出单"}:
                 primary.values, primary.lines = dict(invoice.values), invoice.lines
@@ -747,7 +748,8 @@ class App:
     def on_ledger_removed(self, digests):
         self.capture_form()
         for invoice in self.batch:
-            if invoice.digest in digests:
+            primary = invoice.duplicate_of or invoice
+            if invoice.digest in digests or primary.ledger_digest in digests:
                 invoice.state, invoice.countable = "已移除", False
                 invoice.note = "已从台账移除。需要重新计入汇总时，请重新导入。"
                 if invoice.pdf and not invoice.pdf.is_file():
@@ -893,11 +895,12 @@ class App:
             row, known = self.ledger.register(
                 invoice.digest, data, self.fund.get().strip(), invoice.values["person"],
                 invoice.values["reference"], invoice.pdf, keep_existing_pdf=not invoice.archived,
-                owned_pdf=invoice.owned_pdf,
+                owned_pdf=invoice.owned_pdf, batch_number=invoice.number,
             )
         except (OSError, sqlite3.Error) as error:
             invoice.state, invoice.note = "登记失败", str(error)
         else:
+            invoice.ledger_digest = row["digest"]
             if row["digest"] == invoice.digest:
                 invoice.owned_pdf = Path(row["owned_pdf"]) if row["owned_pdf"] else None
                 if not invoice.archived:
@@ -906,7 +909,7 @@ class App:
                 invoice.word = Path(row["word"])
             if row["digest"] != invoice.digest or invoice.word:
                 invoice.state, invoice.countable = "重复", False
-                invoice.note = f"这张票已在台账中，状态为「{status(row)}」。"
+                invoice.note = f"这张票已有一条记录，状态为「{status(row)}」。"
             elif known and row["confirmed"]:
                 invoice.state = "已核对"
                 invoice.values.update(date=row["day"], seller=row["seller"],
@@ -1008,7 +1011,7 @@ class App:
         except (ValueError, sqlite3.Error) as error:
             messagebox.showwarning("无法确认金额", str(error))
             return
-        invoice.state, invoice.note = "已核对", "金额已确认，可在发票台账查看汇总。"
+        invoice.state, invoice.note = "已核对", "金额已确认，可继续生成验收单。"
         self.show_invoice()
         self.refresh_batch()
 

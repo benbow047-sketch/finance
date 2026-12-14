@@ -73,7 +73,7 @@ class OutputSwitchTests(unittest.TestCase):
                 root.update()
                 sleep(0.01)
             if word_enabled:
-                self.assertEqual(ui.active.word.name, "126_张三_12.05.docx")
+                self.assertEqual(ui.active.word.name, "12.05_张三_126.docx")
             else:
                 ui.save.invoke()
                 ui.export()

@@ -23,6 +23,7 @@ class BatchInvoice:
     archived: bool = False
     owned_pdf: Path | None = None
     digest: str = ""
+    ledger_digest: str = ""
     values: dict = field(default_factory=dict)
     lines: tuple = ()
     state: str = "等待识别"

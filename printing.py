@@ -141,9 +141,14 @@ def print_pdf(path, printer, *, name=None, output=None):
 
 
 def print_batch(records, column, *, printer=None):
-    submitted = 0
+    submitted, failed = submit_print_jobs(records, column, printer=printer)
+    return len(submitted), failed
+
+
+def submit_print_jobs(records, column, *, printer=None):
+    submitted = []
     failed = []
-    for label, filename in records:
+    for index, (label, filename) in enumerate(records):
         try:
             if not filename or not Path(filename).is_file():
                 raise FileNotFoundError("找不到对应文件。")
@@ -160,5 +165,5 @@ def print_batch(records, column, *, printer=None):
         except Exception as error:
             failed.append(f"{label}：{str(error) or '提交打印失败。'}")
         else:
-            submitted += 1
+            submitted.append(index)
     return submitted, failed

@@ -58,6 +58,7 @@ let editTimer;
 let pipeline = Promise.resolve();
 let queued = 0;
 let disconnected = false;
+let refreshLedger;
 let itemFields = [];
 const dirtySettings = new Set();
 const cardNodes = new Map();
@@ -460,8 +461,12 @@ fundControl.addEventListener("focusout", event => {
   if (!fundControl.contains(event.relatedTarget)) closeFunds();
 });
 
-const ledgerColumns = ["开票日期", "经费来源", "报销人", "编号", "发票号码", "供货单位", "含税金额", "状态", "处理时间"];
-const metricNames = ["含税合计", "已核对", "待核对", "发票张数"];
+const ledgerColumns = [
+  ["批次号", 0], ["含税金额（元）", 1], ["状态", 10], ["发票打印", 2], ["验收单打印", 3],
+  ["开票日期", 4], ["经费来源", 5], ["报销人", 6], ["编号", 7], ["发票号码", 8],
+  ["供货单位", 9], ["处理时间", 11],
+];
+const ledgerMetrics = [["已出单含税合计", 0], ["已出单张数", 3]];
 async function initializeLedger() {
   byId("ledgerContent").innerHTML = `
       <form class="ledger-query" id="ledgerQuery">
@@ -476,7 +481,6 @@ async function initializeLedger() {
           <label class="field"><span>开票日期起</span><input id="ledgerStart" type="date"></label>
           <label class="field"><span>开票日期止</span><input id="ledgerEnd" type="date"></label>
           <label class="field"><span>经费来源</span><select id="ledgerProject"></select></label>
-          <label class="field"><span>状态</span><select id="ledgerState"><option value="">全部</option><option>已处理</option><option>待核对</option><option>已核对</option><option>已出单</option></select></label>
           <button class="btn primary" id="ledgerRefresh" type="submit"><span>查询</span></button>
           <button class="plain" id="ledgerReset" type="button">清空筛选</button>
           <button class="btn" id="ledgerExport" type="button"><span>导出当前结果 Excel</span></button>
@@ -490,6 +494,7 @@ async function initializeLedger() {
       <div class="ledger-buttons">
         <button class="btn" id="ledgerPdf"><span>打开发票 PDF</span></button>
         <button class="btn" id="ledgerWord"><span>打开验收单</span></button>
+        <button class="btn" id="packageLedger"><span>打包到文件夹</span></button>
         <button class="btn" id="printPdf"><span>打印发票</span></button>
         <button class="btn" id="printWord"><span>打印验收单</span></button>
         <button class="btn" id="selectAll"><span>全选当前结果</span></button>
@@ -498,7 +503,7 @@ async function initializeLedger() {
       </div>`;
   const table = byId("ledgerTable");
   const head = table.querySelector("thead").insertRow();
-  for (const text of ledgerColumns) {
+  for (const [text] of ledgerColumns) {
     const th = document.createElement("th");
     th.textContent = text;
     head.append(th);
@@ -509,10 +514,10 @@ async function initializeLedger() {
   let dragging = false;
   let dragPointer;
   let scrollFrame = null;
-  const filterNames = ["start", "end", "processedStart", "processedEnd", "minimum", "maximum", "keyword", "project", "state"];
-  const filters = () => Object.fromEntries(filterNames.map(key =>
-    [key, byId("ledger" + key[0].toUpperCase() + key.slice(1)).value]));
-  let appliedFilters = {};
+  const filterNames = ["start", "end", "processedStart", "processedEnd", "minimum", "maximum", "keyword", "project"];
+  const filters = () => ({ state: "已出单", ...Object.fromEntries(filterNames.map(key =>
+    [key, byId("ledger" + key[0].toUpperCase() + key.slice(1)).value])) });
+  let appliedFilters = filters();
   function applySelection() {
     Array.from(table.querySelector("tbody").rows).forEach((row, i) =>
       row.setAttribute("aria-selected", selected.has(visible[i].id)));
@@ -558,24 +563,37 @@ async function initializeLedger() {
       printer.add(new Option(result.printer, result.printer));
     }
     printer.value = result.printer;
-    byId("ledgerMetrics").replaceChildren(...metricNames.map((label, i) => {
+    byId("ledgerMetrics").replaceChildren(...ledgerMetrics.map(([label, i]) => {
       const item = document.createElement("div");
       const value = document.createElement("strong");
       value.textContent = i === 3 ? result.totals[i] : "¥" + result.totals[i];
       item.append(document.createTextNode(label), value);
       return item;
     }));
-    setText("ledgerHint", `查询结果 ${visible.length} 条。 ` + (result.missing ? `缺少金额 ${result.missing} 张。 ` : "") +
+    setText("ledgerHint", `查到 ${visible.length} 条已出单记录。 ` + (result.missing ? `缺少金额 ${result.missing} 张。 ` : "") +
       "右键复制字段 · Ctrl+C 复制选中行 · 可拖动框选");
     const body = table.querySelector("tbody");
     body.replaceChildren();
     for (const [index, item] of visible.entries()) {
       const row = body.insertRow();
       row.dataset.index = index;
-      item.cells.forEach((value, column) => {
+      for (const [, column] of ledgerColumns) {
         const cell = row.insertCell();
-        cell.textContent = column === ledgerColumns.length - 1 && !value ? "—" : (value ?? "");
-      });
+        const value = item.cells[column];
+        if (column === 2 || column === 3) {
+          const badge = document.createElement("span");
+          const submittedAt = item.printedAt[column - 2];
+          badge.className = "print-badge";
+          badge.classList.toggle("submitted", Boolean(submittedAt));
+          badge.title = submittedAt
+            ? `已提交到 Windows 打印队列 · ${submittedAt.slice(0, 19).replace("T", " ")}`
+            : "暂无本软件的打印提交记录";
+          badge.textContent = value;
+          cell.append(badge);
+        } else {
+          cell.textContent = value || "—";
+        }
+      }
     }
     applySelection();
   }
@@ -584,6 +602,8 @@ async function initializeLedger() {
     appliedFilters = query;
     renderLedger(response.result);
   }
+  refreshLedger = () => refresh(appliedFilters);
+  addEventListener("focus", () => safely(refreshLedger));
   table.onpointerdown = event => {
     const row = event.target.closest("tbody tr");
     if (!row || event.button !== 0) return;
@@ -625,7 +645,8 @@ async function initializeLedger() {
       selectAll();
     } else if (event.key.toLowerCase() === "c") {
       event.preventDefault();
-      safely(() => copy(visible.filter(row => selected.has(row.id)).map(row => row.cells.join("\t")).join("\n")));
+      safely(() => copy(visible.filter(row => selected.has(row.id))
+        .map(row => ledgerColumns.map(([, column]) => row.cells[column]).join("\t")).join("\n")));
     }
   };
   byId("ledgerQuery").onsubmit = event => {
@@ -667,6 +688,20 @@ async function initializeLedger() {
     await perform("ledger_remove", { ids: [...selected], clean: byId("cleanFiles").checked }, { form: false });
     await refresh(appliedFilters);
   });
+  const packageButton = byId("packageLedger");
+  packageButton.onclick = () => safely(async () => {
+    if (!selected.size) throw new Error("请先选中要打包的台账记录。");
+    const ids = [...selected];
+    packageButton.disabled = true;
+    try {
+      const { paths } = await request("pick_directory");
+      if (!paths.length) return;
+      const result = await request("ledger_package", { ids, path: paths[0] });
+      toast(`已打包 ${result.invoices} 条记录，复制 ${result.copied} 个文件。\n${result.path}`);
+    } finally {
+      packageButton.disabled = false;
+    }
+  });
   await refresh();
   await choosePrinter();
 }
@@ -674,7 +709,9 @@ async function initializeLedger() {
 async function poll() {
   if (queued || disconnected || !token) return;
   try {
+    const previousPrintRevision = model?.printRevision;
     await perform("state", {}, { form: false });
+    if (refreshLedger && model.printRevision !== previousPrintRevision) await refreshLedger();
   } catch (error) {
     setText(ledgerPage ? "ledgerHint" : "workflowNote", "本地后台连接断开，可从桌面快捷方式重新打开。");
   }
